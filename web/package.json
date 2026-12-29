@@ -1,0 +1,47 @@
+{
+  "name": "amrigo-web",
+  "private": true,
+  "version": "0.7.0",
+  "type": "module",
+  "description": "AmriGO Web \u2014 a mobile-first AUMS companion for attendance, marks, grades, course resources and assignments.",
+  "homepage": "https://github.com/Sehil2006/AmriGO",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sehil2006/AmriGO.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Sehil2006/AmriGO/issues"
+  },
+  "license": "MIT",
+  "keywords": [
+    "amrita",
+    "aums",
+    "attendance",
+    "grades",
+    "marks",
+    "student",
+    "vite",
+    "react",
+    "tailwind",
+    "pwa"
+  ],
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "cheerio": "^1.2.0",
+    "fetch-cookie": "^3.2.1",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tough-cookie": "^6.1.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.11",
+    "@vitejs/plugin-react": "^4.6.0",
+    "tailwindcss": "^4.1.11",
+    "vite": "^7.0.0",
+    "vite-plugin-pwa": "^2.0.0"
+  }
+}

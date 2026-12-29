@@ -1,0 +1,25 @@
+# dependencies
+node_modules/
+
+# production build
+dist/
+dist-ssr/
+
+# local env & tooling
+*.local
+.env
+.env.*
+!.env.example
+.vite/
+.vercel/
+.netlify/
+
+# editors & OS files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.log
+npm-debug.log*
+.vercel

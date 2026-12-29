@@ -37,6 +37,25 @@ data class ResourceDirectory(
     val fetchedAt: Long,
 )
 
+/** One cached assignment status row used for the Sites-list indicators. */
+data class AssignmentStatusEntry(
+    val siteId: String,
+    val status: String,
+    val title: String = "",
+    val detailUrl: String = "",
+)
+
+/**
+ * Incomplete-assignment evidence used by the Sites list and floating tab dot:
+ * [siteIds] drives per-course dots/order, while [keys] identifies the exact
+ * assignments so acknowledging the tab clears the dot until a different
+ * assignment becomes incomplete.
+ */
+data class IncompleteAssignments(
+    val siteIds: Set<String> = emptySet(),
+    val keys: Set<String> = emptySet(),
+)
+
 data class AssignmentSummary(
     val title: String,
     val status: String,
@@ -57,6 +76,15 @@ data class SiteAttachment(
     val meta: String? = null,
     /** Sakai attachment id when the page offers a Remove action for this file. */
     val removeId: String? = null,
+)
+
+/**
+ * A real link found inside the assignment instructions HTML: the visible
+ * anchor label (`Questions here`) and its resolved destination URL.
+ */
+data class InstructionLink(
+    val text: String,
+    val url: String,
 )
 
 data class SubmissionForm(
@@ -81,6 +109,7 @@ data class AssignmentDetail(
     val acceptResubmissionUntil: String?,
     val gradeScale: String?,
     val instructions: String,
+    val instructionLinks: List<InstructionLink> = emptyList(),
     val additionalResources: List<SiteAttachment>,
     val submissionAttachments: List<SiteAttachment>,
     val submissionText: String,

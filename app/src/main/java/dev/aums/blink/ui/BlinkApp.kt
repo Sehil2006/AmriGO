@@ -1,5 +1,8 @@
 package dev.aums.blink.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -40,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
@@ -50,6 +54,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -57,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -85,7 +91,9 @@ import dev.aums.blink.ui.theme.AmriGo
 import dev.aums.blink.ui.theme.AmriGoType
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.roundToInt
 
 /** Center of the fixed top-bar avatar in root coordinates, for Home's collapsing avatar. */
@@ -102,12 +110,25 @@ internal val LocalBlinkTopBarAvatarCenter = compositionLocalOf<Offset?> { null }
 internal class HomeAvatarFlightState {
     var startCenter by mutableStateOf<Offset?>(null)
     var progressSource by mutableStateOf<State<Float>?>(null)
+    var pullOffsetSource by mutableStateOf<State<Float>?>(null)
 
     val progress: Float
         get() = progressSource?.value ?: 0f
+
+    /** The hero's live on-screen center, including any pull-to-refresh shift. */
+    val currentStartCenter: Offset?
+        get() = startCenter?.let { center ->
+            center.copy(y = center.y + (pullOffsetSource?.value ?: 0f))
+        }
 }
 
 internal val LocalHomeAvatarFlight = compositionLocalOf<HomeAvatarFlightState?> { null }
+
+/**
+ * Per-tab one-shot smooth-scroll-to-top requests emitted by the shell when the
+ * student taps the already-active tab in the floating pill.
+ */
+internal val LocalTabScrollToTop = compositionLocalOf<MutableSharedFlow<Unit>?> { null }
 
 /**
  * True only while the pager is parked on Home (not mid-swipe and not while a
@@ -166,6 +187,8 @@ fun BlinkApp(
     attendanceContent: @Composable () -> Unit,
     marksContent: @Composable () -> Unit,
     sitesContent: @Composable () -> Unit,
+    tabDots: Set<BlinkTab> = emptySet(),
+    onTabShown: (BlinkTab) -> Unit = {},
     detailChromeHidden: Boolean = false,
     detailForwardMotion: DetailForwardMotion? = null,
     overlayContent: @Composable () -> Unit = {},
@@ -173,6 +196,7 @@ fun BlinkApp(
         onBack: () -> Unit,
         onOpenProfile: () -> Unit,
     ) -> Unit,
+    onSecureContentChanged: (Boolean) -> Unit = {},
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(BlinkTab.Home) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
@@ -190,6 +214,11 @@ fun BlinkApp(
     val avatarFlight = remember { HomeAvatarFlightState() }
     val homeTitleCollapsed = remember { mutableStateOf(false) }
     val usernameDecodeState = rememberUsernameDecodeState()
+    val tabScrollToTop = remember {
+        BlinkTab.entries.associateWith {
+            MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        }
+    }
 
     val displayName = profile?.name?.takeIf { it.isNotBlank() } ?: username
 
@@ -240,23 +269,63 @@ fun BlinkApp(
     val homeSettled = selectedTab == BlinkTab.Home && pagerSettledOnHome
     val onHome = selectedTab == BlinkTab.Home
 
-    // Switches between AmriGO+gear and name+avatar only when Home is
-    // collapsed past the hysteresis thresholds; there is no alpha tween,
-    // so slow scrolling or wobbling around the boundary never ghosts the
-    // fixed bar. The avatar itself is handed off continuously by the
-    // flight overlay below.
+    // Read the pager position outside composition so swiping/animating the
+    // pager never recomposes the shell every frame; FLAG_SECURE still updates
+    // as soon as Marks becomes visible or fully leaves the viewport.
+    LaunchedEffect(pagerState, selectedTab, showSettings, settingsChromeHidden) {
+        snapshotFlow {
+            isSecureContentVisible(
+                selectedTab = selectedTab,
+                pagerPosition = pagerState.currentPage + pagerState.currentPageOffsetFraction,
+                settingsOpen = showSettings && settingsChromeHidden,
+            )
+        }
+            .distinctUntilChanged()
+            .collect { onSecureContentChanged(it) }
+    }
+    DisposableEffect(Unit) {
+        onDispose { onSecureContentChanged(false) }
+    }
+
+    val currentOnTabShown by rememberUpdatedState(onTabShown)
+    LaunchedEffect(selectedTab, tabDots) {
+        if (selectedTab in tabDots) currentOnTabShown(selectedTab)
+    }
+
+    // Hysteresis picks the bar identity in two discrete steps so slow or
+    // wavering scrolls cannot flicker; a short time-based tween then plays the
+    // brand -> name swap and gear fade once per crossing. Other tabs snap to
+    // the name+avatar bar immediately instead of animating on tab switches.
     HomeTitleLatchSync(
         flight = avatarFlight,
         onHome = onHome,
         collapsedState = homeTitleCollapsed,
     )
+    val homeTitleProgress by animateFloatAsState(
+        targetValue = if (homeTitleCollapsed.value) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = 180,
+            easing = FastOutSlowInEasing,
+        ),
+        label = "homeTopBarTitle",
+    )
+    val topBarTitleProgress = if (onHome) homeTitleProgress else 1f
 
     // Tab clicks/deep links drive the pager; stopped swipes reconcile back.
+    var programmaticTabRequest by remember { mutableStateOf(false) }
+    val selectTab: (BlinkTab) -> Unit = { tab ->
+        if (tab != selectedTab) {
+            programmaticTabRequest = true
+            selectedTab = tab
+        }
+    }
     LaunchedEffect(selectedTab) {
         shrinkState.reset()
         compactState.value = false
         val target = selectedTab.ordinal
-        if (pagerState.isScrollInProgress) return@LaunchedEffect
+        val fromTabTap = programmaticTabRequest
+        programmaticTabRequest = false
+        if (!fromTabTap && pagerState.isScrollInProgress) return@LaunchedEffect
         if (pagerState.currentPage == target &&
             pagerState.currentPageOffsetFraction == 0f
         ) {
@@ -264,9 +333,15 @@ fun BlinkApp(
         }
         pendingProgrammaticPage = target
         try {
-            pagerState.animateScrollToPage(target)
+            pagerState.animateScrollToPage(
+                page = target,
+                animationSpec = tween(
+                    durationMillis = 280,
+                    easing = FastOutSlowInEasing,
+                ),
+            )
         } finally {
-            pendingProgrammaticPage = null
+            if (pendingProgrammaticPage == target) pendingProgrammaticPage = null
         }
     }
     LaunchedEffect(pagerState) {
@@ -328,6 +403,7 @@ fun BlinkApp(
                         onHome = onHome,
                         homeSettled = homeSettled,
                         collapsedState = homeTitleCollapsed,
+                        titleProgress = topBarTitleProgress,
                         flight = avatarFlight,
                         onOpenProfile = { showProfileSheet = true },
                         onOpenSettings = openSettings,
@@ -352,10 +428,14 @@ fun BlinkApp(
                             .hazeSource(hazeState)
                             .nestedScroll(nestedScrollConnection),
                         userScrollEnabled = !detailOpen,
+                        // Keep all four tab pages warm so switching pills moves
+                        // already-composed screens instead of remounting heavy lists.
+                        beyondViewportPageCount = BlinkTab.entries.lastIndex,
                     ) { page ->
                         val tab = BlinkTab.entries[page]
                         CompositionLocalProvider(
                             LocalBlinkTabActive provides (selectedTab == tab),
+                            LocalTabScrollToTop provides tabScrollToTop.getValue(tab),
                         ) {
                             when (tab) {
                                 BlinkTab.Home -> Box(
@@ -365,7 +445,7 @@ fun BlinkApp(
                                 ) {
                                     homeContent(
                                         { showProfileSheet = true },
-                                        { selected -> selectedTab = selected },
+                                        { selected -> selectTab(selected) },
                                     )
                                 }
 
@@ -417,8 +497,18 @@ fun BlinkApp(
                     },
                     isScrollInProgress = { pagerState.isScrollInProgress },
                     compact = compact,
-                    onSelect = { tab -> selectedTab = tab },
+                    onSelect = { tab ->
+                        val settledOnTab = selectedTab == tab &&
+                            pagerState.settledPage == tab.ordinal &&
+                            pagerState.currentPage == tab.ordinal &&
+                            pagerState.currentPageOffsetFraction == 0f
+                        if (settledOnTab) {
+                            tabScrollToTop.getValue(tab).tryEmit(Unit)
+                        }
+                        selectTab(tab)
+                    },
                     modifier = Modifier.align(Alignment.BottomCenter),
+                    notificationTabs = tabDots,
                 )
             }
         }
@@ -486,6 +576,23 @@ private const val HomeCollapseEnter = 0.5f
 private const val HomeCollapseExit = 0.3f
 
 /**
+ * Whether the window should carry FLAG_SECURE. Marks (including Grades and
+ * the course-credits page inside the same page) is protected, along with any
+ * swipe/transition frame where the Marks page is still visible. Once Settings
+ * fully covers the shell, protection drops so Settings can be captured.
+ */
+internal fun isSecureContentVisible(
+    selectedTab: BlinkTab,
+    pagerPosition: Float,
+    settingsOpen: Boolean,
+): Boolean {
+    if (settingsOpen) return false
+    if (selectedTab == BlinkTab.Marks) return true
+    val marksIndex = BlinkTab.Marks.ordinal.toFloat()
+    return pagerPosition > marksIndex - 1f && pagerPosition < marksIndex + 1f
+}
+
+/**
  * Pure hysteresis step for the Home top-bar latch. Progress has to cross the
  * far side of the dead band before the bar changes identity, so a finger
  * wobbling around the collapse point toggles the bar at most once instead of
@@ -500,9 +607,9 @@ internal fun nextHomeTitleCollapsed(current: Boolean, progress: Float): Boolean 
 
 /**
  * Drives Home's discrete top-bar latch from the live scroll progress. Only
- * threshold crossings change state; there is no alpha animation, so the bar
- * stays fully opaque and never lingers in a half-faded ghost during slow or
- * wavering scrolls.
+ * hysteresis threshold crossings change state, so slow or wavering scrolls
+ * cannot flicker the title; the shell's short time-based tween then plays the
+ * brand/name and gear transition once per crossing.
  */
 @Composable
 private fun HomeTitleLatchSync(
@@ -564,12 +671,15 @@ private fun HomeFlyingAvatar(
     onOpenProfile: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val start = flight.startCenter ?: return
     val density = LocalDensity.current
     val avatarSizePx = with(density) { 96.dp.toPx() }
     Box(
         modifier = modifier
             .offset {
+                // Fall back to the top-bar slot rather than TopStart if the
+                // hero baseline is ever momentarily unavailable, so the avatar
+                // can never flash in the screen's top-left corner.
+                val start = flight.currentStartCenter ?: endCenter
                 val p = flight.progress.coerceIn(0f, 1f)
                 val startX = start.x
                 val startY = start.y
@@ -602,14 +712,20 @@ private fun AmriGoTopBar(
     onHome: Boolean,
     homeSettled: Boolean,
     collapsedState: State<Boolean>,
+    titleProgress: Float,
     flight: HomeAvatarFlightState,
     onOpenProfile: () -> Unit,
     onOpenSettings: () -> Unit,
     onAvatarPositioned: (Offset) -> Unit,
 ) {
-    // Hard cut between the two bar identities: AmriGO + gear while Home is
-    // open at the top, student name + avatar once collapsed or on other tabs.
-    val collapsed = !onHome || collapsedState.value
+    // Animated transition between the two bar identities: AmriGO fades/slides
+    // up first, then the student name fades/slides in while the settings gear
+    // fades, scales and slides away. The latch decides when; the tween keeps
+    // the swap crisp instead of lingering at partial alpha while scrolling.
+    val brandAlpha = (1f - titleProgress / 0.45f).coerceIn(0f, 1f)
+    val nameAlpha = ((titleProgress - 0.45f) / 0.55f).coerceIn(0f, 1f)
+    val gearAlpha = (1f - titleProgress / 0.5f).coerceIn(0f, 1f)
+    val gearInsetDp = (1f - titleProgress) * 48f
     // While Home is settled with a measured hero start, the flight overlay
     // renders the avatar everywhere from the hero to the top-bar corner.
     val showAvatar by remember(onHome, homeSettled, collapsedState, flight) {
@@ -626,7 +742,7 @@ private fun AmriGoTopBar(
             .fillMaxWidth()
             .background(AmriGo.Surface)
             .statusBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 16.dp),
+            .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -638,25 +754,31 @@ private fun AmriGoTopBar(
             Image(
                 painter = painterResource(R.drawable.amrigo_emblem),
                 contentDescription = null,
+                colorFilter = ColorFilter.tint(AmriGo.EmblemTint),
                 modifier = Modifier.size(28.dp),
             )
             Box(modifier = Modifier.weight(1f)) {
-                if (collapsed) {
-                    Text(
-                        text = name,
-                        style = AmriGoType.Wordmark,
-                        color = AmriGo.OnSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                } else {
-                    Text(
-                        text = "AmriGO",
-                        style = AmriGoType.Wordmark,
-                        color = AmriGo.OnSurface,
-                        maxLines = 1,
-                    )
-                }
+                Text(
+                    text = "AmriGO",
+                    style = AmriGoType.Wordmark,
+                    color = AmriGo.OnSurface,
+                    maxLines = 1,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = brandAlpha
+                        translationY = -titleProgress * 10.dp.toPx()
+                    },
+                )
+                Text(
+                    text = name,
+                    style = AmriGoType.Wordmark,
+                    color = AmriGo.OnSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = nameAlpha
+                        translationY = (1f - titleProgress) * 10.dp.toPx()
+                    },
+                )
             }
         }
         Box(
@@ -664,11 +786,18 @@ private fun AmriGoTopBar(
                 .width(88.dp)
                 .height(40.dp),
         ) {
-            if (!collapsed) {
+            if (gearAlpha > 0.01f) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.CenterEnd)
+                        .align(Alignment.CenterStart)
+                        .offset(x = gearInsetDp.dp)
                         .size(40.dp)
+                        .graphicsLayer {
+                            alpha = gearAlpha
+                            val scale = 0.7f + 0.3f * gearAlpha
+                            scaleX = scale
+                            scaleY = scale
+                        }
                         .clip(CircleShape)
                         .clickable(role = Role.Button, onClick = onOpenSettings)
                         .semantics { contentDescription = "Open settings" },

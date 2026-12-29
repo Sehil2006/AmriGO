@@ -68,6 +68,15 @@ class UsernameScrambleTest {
     }
 
     @Test
+    fun fitScaleShrinksOnlyWhenTheNameOverflows() {
+        assertEquals(1f, UsernameScramble.fitScale(availableWidth = 500, naturalWidth = 400), 0f)
+        assertEquals(1f, UsernameScramble.fitScale(availableWidth = 400, naturalWidth = 400), 0f)
+        assertEquals(0.5f, UsernameScramble.fitScale(availableWidth = 200, naturalWidth = 400), 0f)
+        assertEquals(1f, UsernameScramble.fitScale(availableWidth = 0, naturalWidth = 400), 0f)
+        assertEquals(1f, UsernameScramble.fitScale(availableWidth = 200, naturalWidth = 0), 0f)
+    }
+
+    @Test
     fun oneShotStateConsumesOnlyOnce() {
         val state = UsernameDecodeState()
         assertTrue(state.consume())

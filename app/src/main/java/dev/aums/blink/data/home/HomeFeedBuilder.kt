@@ -99,6 +99,7 @@ object HomeFeedBuilder {
             heldClasses = if (hasTotals) held else null,
             absentClasses = if (hasTotals) (held - attended).coerceAtLeast(0.0) else null,
             classesCanMiss = scored.mapNotNull { classesCanMiss(it) }.minOrNull(),
+            courses = report.courses,
         )
     }
 

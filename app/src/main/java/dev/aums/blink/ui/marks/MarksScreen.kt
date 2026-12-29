@@ -1,6 +1,5 @@
 package dev.aums.blink.ui.marks
 
-import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -60,6 +59,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -100,17 +100,16 @@ import dev.aums.blink.data.marks.MarksSection
 import dev.aums.blink.data.marks.MarksSemesterOption
 import dev.aums.blink.data.marks.MarksUiState
 import dev.aums.blink.ui.components.AmriGoPullToRefreshBox
+import dev.aums.blink.ui.components.RelativeTime
 import dev.aums.blink.ui.components.SkeletonBlock
 import dev.aums.blink.ui.LocalBlinkTabActive
 import dev.aums.blink.ui.LocalBlinkTabBarBottomInset
+import dev.aums.blink.ui.ScrollToTopEffect
 import dev.aums.blink.ui.theme.AmriGo
 import dev.aums.blink.ui.theme.AmriGoType
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /*
@@ -166,7 +165,7 @@ fun MarksScreen(
         AmriGoPullToRefreshBox(
             isRefreshing = when (state.section) {
                 MarksSection.MARKS -> state.isRefreshing && state.report != null
-                MarksSection.GRADES -> state.grades.isLoading && state.grades.report != null
+                MarksSection.GRADES -> state.grades.isRefreshing && state.grades.report != null
             },
             onRefresh = onRefresh,
             modifier = Modifier
@@ -356,6 +355,7 @@ private fun SectionSwitcher(
                     .padding(4.dp)
                     .height(40.dp),
             ) {
+                val indicatorColor = AmriGo.Primary
                 Canvas(modifier = Modifier.matchParentSize()) {
                     val count = sections.size
                     if (count == 0 || size.width <= 0f || size.height <= 0f) return@Canvas
@@ -373,7 +373,7 @@ private fun SectionSwitcher(
                     val top = (size.height - height) / 2f
                     val radius = CornerRadius(height / 2f, height / 2f)
                     drawRoundRect(
-                        color = AmriGo.Primary,
+                        color = indicatorColor,
                         topLeft = Offset(left, top),
                         size = Size(width, height),
                         cornerRadius = radius,
@@ -671,12 +671,14 @@ private fun MarksLoadingSkeleton(hasSemesterBar: Boolean) {
 @Composable
 private fun ScrollableStateContainer(content: @Composable () -> Unit) {
     val tabBarBottomInset = LocalBlinkTabBarBottomInset.current
+    val scrollState = rememberScrollState()
+    ScrollToTopEffect(scrollState)
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val viewportHeight = maxHeight
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .heightIn(min = viewportHeight)
                 .padding(
                     start = 24.dp,
@@ -706,15 +708,28 @@ private fun GradesScaffold(
     onRefresh: () -> Unit,
 ) {
     val tabBarBottomInset = LocalBlinkTabBarBottomInset.current
+    val listState = rememberLazyListState()
+    ScrollToTopEffect(listState)
     val entries = report.entries
     val isEmpty = entries.isEmpty()
-    val updated = formatUpdated(report.fetchedAt)
+    val updated = rememberUpdatedLabel(report.fetchedAt)
     val topPadding = if (hasSemesterBar) 12.dp else 24.dp
     val sgpa = GradeCalculator.weightedSgpa(entries, creditOverrides)
     val sorted = GradeCalculator.sortForDisplay(entries)
     val backlogs = sorted.filter { entry -> GradeCalculator.isBacklog(entry.grade) }
+    val creditsMeta = sgpa?.let { SgpaMeta(it.gradedCount, it.totalCredits) }
+        ?: SgpaMeta(
+            courses = entries.size,
+            credits = entries.sumOf { entry ->
+                GradeCalculator.creditFor(entry, creditOverrides)
+                    .resolvedCredits
+                    .coerceAtLeast(0)
+            },
+        )
+    val creditsLine = if (isEmpty) null else semesterCreditsLine(creditsMeta)
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = 24.dp,
@@ -728,6 +743,8 @@ private fun GradesScaffold(
             ViewHeader(
                 eyebrow = "GRADE REPORT",
                 title = report.semesterLabel.ifBlank { "Grades" },
+                subtitle = creditsLine,
+                subtitleTrailing = creditsLine?.let { updated },
                 actionLabel = null,
                 actionIcon = Icons.AutoMirrored.Filled.List,
                 onAction = null,
@@ -753,29 +770,21 @@ private fun GradesScaffold(
                 )
             }
         } else {
-            item(key = "grades-summary") {
-                SummaryRow(
-                    primary = gradesCountsLine(entries.size, backlogs.size),
-                    secondary = updated,
-                )
+            if (backlogs.isNotEmpty()) {
+                item(key = "grades-summary") {
+                    SummaryRow(
+                        primary = gradesBacklogLine(backlogs.size),
+                        secondary = null,
+                    )
+                }
             }
             val officialCgpa = report.officialCgpa?.takeIf { value -> value > 0.0 }
             val officialSgpa = report.officialSgpa
             if (officialCgpa != null || officialSgpa != null || sgpa != null) {
-                val officialSgpaMeta = sgpa?.let { SgpaMeta(it.gradedCount, it.totalCredits) }
-                    ?: SgpaMeta(
-                        courses = entries.size,
-                        credits = entries.sumOf { entry ->
-                            GradeCalculator.creditFor(entry, creditOverrides)
-                                .resolvedCredits
-                                .coerceAtLeast(0)
-                        },
-                    )
                 item(key = "grades-sgpa") {
                     GradeTiles(
                         officialCgpa = officialCgpa,
                         officialSgpa = officialSgpa,
-                        officialSgpaMeta = officialSgpaMeta,
                         estimatedSgpa = sgpa,
                         onOpenCredits = onOpenCredits,
                     )
@@ -803,11 +812,61 @@ private fun GradesScaffold(
 private fun GradeTiles(
     officialCgpa: Double?,
     officialSgpa: Double?,
-    officialSgpaMeta: SgpaMeta,
     estimatedSgpa: WeightedSgpa?,
     onOpenCredits: () -> Unit,
 ) {
-    val paired = officialCgpa != null && (officialSgpa != null || estimatedSgpa != null)
+    // CGPA and SGPA always share one row when both are available; each
+    // compact tile stacks its label + state pill above the value.
+    if (officialCgpa != null && (officialSgpa != null || estimatedSgpa != null)) {
+        PairedGradeTilesRow(
+            officialCgpa = officialCgpa,
+            officialSgpa = officialSgpa,
+            estimatedSgpa = estimatedSgpa,
+            onOpenCredits = onOpenCredits,
+        )
+    } else {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            when {
+                officialCgpa != null -> GradeSummaryCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    label = "CGPA",
+                    tag = "official",
+                    value = formatOfficialValue(officialCgpa),
+                )
+
+                officialSgpa != null -> GradeSummaryCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    label = "SGPA",
+                    tag = "official",
+                    value = formatOfficialValue(officialSgpa),
+                )
+
+                estimatedSgpa != null -> GradeSummaryCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    label = "SGPA",
+                    tag = "expected",
+                    value = estimatedSgpa.formatted,
+                    prompt = sgpaWarningLines(estimatedSgpa)
+                        .takeIf { it.isNotEmpty() }
+                        ?.joinToString("\n"),
+                    showChevron = true,
+                    onClick = onOpenCredits,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PairedGradeTilesRow(
+    officialCgpa: Double?,
+    officialSgpa: Double?,
+    estimatedSgpa: WeightedSgpa?,
+    onOpenCredits: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -822,8 +881,7 @@ private fun GradeTiles(
                 label = "CGPA",
                 tag = "official",
                 value = formatOfficialValue(officialCgpa),
-                caption = "Published by AUMS",
-                compact = paired,
+                compact = true,
             )
         }
         when {
@@ -834,8 +892,7 @@ private fun GradeTiles(
                 label = "SGPA",
                 tag = "official",
                 value = formatOfficialValue(officialSgpa),
-                meta = officialSgpaMeta,
-                compact = paired,
+                compact = true,
             )
 
             estimatedSgpa != null -> GradeSummaryCard(
@@ -845,15 +902,11 @@ private fun GradeTiles(
                 label = "SGPA",
                 tag = "expected",
                 value = estimatedSgpa.formatted,
-                meta = SgpaMeta(
-                    courses = estimatedSgpa.gradedCount,
-                    credits = estimatedSgpa.totalCredits,
-                ),
                 prompt = sgpaWarningLines(estimatedSgpa)
                     .takeIf { it.isNotEmpty() }
                     ?.joinToString("\n"),
                 showChevron = true,
-                compact = paired,
+                compact = true,
                 onClick = onOpenCredits,
             )
         }
@@ -1097,7 +1150,7 @@ private fun EmptyGradesMessage(
             color = AmriGo.OnSurfaceVariant,
             textAlign = TextAlign.Center,
         )
-        val updated = fetchedAt?.let(::formatUpdated)
+        val updated = rememberUpdatedLabel(fetchedAt)
         if (updated != null) {
             Spacer(Modifier.height(8.dp))
             Text(
@@ -1126,7 +1179,7 @@ private fun ReportScaffold(
     val courses = report.courses
     val components = report.components
     val isEmpty = courses.isEmpty() || components.isEmpty()
-    val updated = formatUpdated(report.fetchedAt)
+    val updated = rememberUpdatedLabel(report.fetchedAt)
 
     var detailIndex by rememberSaveable(report.semesterId) { mutableIntStateOf(-1) }
     var compareIndex by rememberSaveable(report.semesterId) { mutableIntStateOf(-1) }
@@ -1148,6 +1201,7 @@ private fun ReportScaffold(
     }
     val listState = rememberLazyListState()
     LaunchedEffect(modeKey) { listState.scrollToItem(0) }
+    ScrollToTopEffect(listState)
 
     val openCompare: () -> Unit = { compareIndex = defaultCompareIndex(components) }
     val openCompareAt: (Int) -> Unit = { componentIndex ->
@@ -1329,6 +1383,8 @@ private fun ViewHeader(
     actionLabel: String?,
     actionIcon: ImageVector,
     onAction: (() -> Unit)?,
+    subtitle: String? = null,
+    subtitleTrailing: String? = null,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1348,6 +1404,32 @@ private fun ViewHeader(
                 color = AmriGo.OnSurface,
                 modifier = Modifier.semantics { heading() },
             )
+            if (!subtitle.isNullOrBlank() || !subtitleTrailing.isNullOrBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = AmriGoType.Caption,
+                            color = AmriGo.OnSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    if (!subtitleTrailing.isNullOrBlank()) {
+                        Text(
+                            text = subtitleTrailing,
+                            style = AmriGoType.Caption,
+                            color = AmriGo.OnSurfaceVariant,
+                        )
+                    }
+                }
+            }
         }
         if (actionLabel != null && onAction != null) {
             HeaderAction(
@@ -1438,7 +1520,7 @@ private fun HeaderAction(
 
 @Composable
 private fun SummaryRow(
-    primary: String,
+    primary: String?,
     secondary: String?,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1447,14 +1529,16 @@ private fun SummaryRow(
                 .fillMaxWidth()
                 .padding(bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                text = primary,
-                style = AmriGoType.BodySmall,
-                color = AmriGo.OnSurface,
-            )
-            if (secondary != null) {
+            if (!primary.isNullOrBlank()) {
+                Text(
+                    text = primary,
+                    style = AmriGoType.BodySmall,
+                    color = AmriGo.OnSurface,
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            if (!secondary.isNullOrBlank()) {
                 Text(
                     text = secondary,
                     style = AmriGoType.Caption,
@@ -2177,7 +2261,7 @@ private fun EmptyReportMessage(
             color = AmriGo.OnSurfaceVariant,
             textAlign = TextAlign.Center,
         )
-        val updated = fetchedAt?.let(::formatUpdated)
+        val updated = rememberUpdatedLabel(fetchedAt)
         if (updated != null) {
             Spacer(Modifier.height(8.dp))
             Text(
@@ -2315,11 +2399,10 @@ private fun detailCountsLine(reported: Int, waiting: Int): String = when {
     else -> "$reported reported · $waiting waiting"
 }
 
-private fun gradesCountsLine(courseCount: Int, backlogCount: Int): String {
-    val courses = if (courseCount == 1) "1 course" else "$courseCount courses"
-    if (backlogCount == 0) return courses
-    val backlogs = if (backlogCount == 1) "1 backlog" else "$backlogCount backlogs"
-    return "$courses · $backlogs"
+private fun gradesBacklogLine(backlogCount: Int): String? = when {
+    backlogCount <= 0 -> null
+    backlogCount == 1 -> "1 backlog"
+    else -> "$backlogCount backlogs"
 }
 
 private fun componentMeta(component: MarksComponent): String =
@@ -2382,18 +2465,21 @@ private fun GradesError.message(): String = when (this) {
         "Something went wrong while loading grades. Please try again."
 }
 
-private fun formatUpdated(fetchedAt: Long): String? {
-    if (fetchedAt <= 0L) return null
-    return try {
-        val date = Date(fetchedAt)
-        val locale = Locale.getDefault()
-        val fetchedYear = Calendar.getInstance().apply { time = date }.get(Calendar.YEAR)
-        val currentYear = Calendar.getInstance().get(Calendar.YEAR)
-        val skeleton = if (fetchedYear == currentYear) "dMMMjm" else "dMMMyjm"
-        val pattern = DateFormat.getBestDateTimePattern(locale, skeleton)
-        val formatter = SimpleDateFormat(pattern, locale)
-        "Updated ${formatter.format(date)}"
-    } catch (_: Exception) {
-        null
+/**
+ * Relative "Updated …" label that ticks every 30 seconds, matching Home and
+ * Attendance ("Updated just now", "Updated 2 min ago").
+ */
+@Composable
+private fun rememberUpdatedLabel(fetchedAt: Long?): String? {
+    val timestamp = fetchedAt?.takeIf { it > 0L } ?: return null
+    val now by produceState(
+        initialValue = System.currentTimeMillis(),
+        key1 = timestamp,
+    ) {
+        while (true) {
+            delay(30_000)
+            value = System.currentTimeMillis()
+        }
     }
+    return RelativeTime.updatedLabel(now, timestamp)
 }

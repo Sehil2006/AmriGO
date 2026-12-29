@@ -1,6 +1,5 @@
 package dev.aums.blink.ui.auth
 
-import android.app.Activity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
@@ -56,7 +55,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.toPath
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -75,13 +73,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -101,7 +99,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.core.view.WindowCompat
 import androidx.graphics.shapes.Morph
 import dev.aums.blink.R
 import dev.aums.blink.data.auth.AuthError
@@ -116,7 +113,8 @@ import kotlinx.coroutines.launch
  *
  * Layout mirrors the 390×884 reference: brand row, display headline, two
  * outlined icon fields, inline feedback, the remember-me card, the primary
- * action and the security footer — all on the near-black brand ground.
+ * action and the security footer — all on the brand surface, following the
+ * system ink (dark) or paper (light) theme.
  *
  * Every state in the reference set is represented here:
  *  - default / username focused (pale-teal ring)
@@ -187,8 +185,6 @@ fun LoginScreen(
     state: AuthState.SignedOut,
     onLogin: (username: String, password: String, rememberMe: Boolean) -> Unit,
 ) {
-    DarkSystemBars()
-
     // The username is safe to keep across rotation and process death; it is also
     // re-seeded whenever the auth layer reports a new one (for example after a
     // failed attempt that returns the trimmed value, or a saved account).
@@ -434,6 +430,7 @@ private fun BrandRow() {
         Image(
             painter = painterResource(R.drawable.amrigo_emblem),
             contentDescription = null,
+            colorFilter = ColorFilter.tint(AmriGo.EmblemTint),
             modifier = Modifier
                 .size(40.dp)
                 .clip(EmblemShape),
@@ -1027,10 +1024,11 @@ private fun SigningInDots(color: androidx.compose.ui.graphics.Color) {
  */
 @Composable
 private fun SecurityFooter() {
-    val notice = remember {
+    val secondary = AmriGo.Secondary
+    val notice = remember(secondary) {
         buildAnnotatedString {
             append("Signs in directly with ")
-            withStyle(SpanStyle(color = AmriGo.Secondary)) { append(PortalHost) }
+            withStyle(SpanStyle(color = secondary)) { append(PortalHost) }
             append(" over a secure connection. Your password is never logged")
         }
     }
@@ -1070,8 +1068,6 @@ private fun SecurityFooter() {
  */
 @Composable
 fun AuthCheckingScreen() {
-    DarkSystemBars()
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1088,6 +1084,7 @@ fun AuthCheckingScreen() {
                 Image(
                     painter = painterResource(R.drawable.amrigo_emblem),
                     contentDescription = null,
+                    colorFilter = ColorFilter.tint(AmriGo.EmblemTint),
                     modifier = Modifier
                         .size(40.dp)
                         .clip(EmblemShape),
@@ -1115,25 +1112,3 @@ fun AuthCheckingScreen() {
     }
 }
 
-/**
- * The auth surface is always dark, so status/navigation icons must stay light
- * even when the device is in light mode. Restores the previous appearance when
- * the signed-in shell takes over.
- */
-@Composable
-private fun DarkSystemBars() {
-    val view = LocalView.current
-    if (view.isInEditMode) return
-    DisposableEffect(view) {
-        val window = (view.context as? Activity)?.window
-        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
-        val previousStatus = controller?.isAppearanceLightStatusBars
-        val previousNavigation = controller?.isAppearanceLightNavigationBars
-        controller?.isAppearanceLightStatusBars = false
-        controller?.isAppearanceLightNavigationBars = false
-        onDispose {
-            if (previousStatus != null) controller.isAppearanceLightStatusBars = previousStatus
-            if (previousNavigation != null) controller.isAppearanceLightNavigationBars = previousNavigation
-        }
-    }
-}

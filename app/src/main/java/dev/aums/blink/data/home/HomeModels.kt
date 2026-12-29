@@ -26,6 +26,8 @@ data class HomeAttendanceSummary(
     val heldClasses: Double? = null,
     val absentClasses: Double? = null,
     val classesCanMiss: Int? = null,
+    /** Full course rows so attendance cache changes in any course can be detected. */
+    val courses: List<AttendanceCourse> = emptyList(),
 )
 
 /** At-a-glance semester counters shown as compact tiles on Home. */

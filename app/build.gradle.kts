@@ -44,8 +44,8 @@ android {
         applicationId = "dev.aums.blink"
         minSdk = 26
         targetSdk = 37
-        versionCode = 65
-        versionName = "0.7.1"
+        versionCode = 66
+        versionName = "0.7.2"
 
         buildConfigField("String", "UPDATE_REPO", updateRepo.asBuildConfigString())
         buildConfigField("String", "UPDATE_TOKEN", updateToken.asBuildConfigString())
@@ -108,6 +108,7 @@ ksp {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

@@ -5,6 +5,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 
 /*
@@ -98,9 +99,12 @@ fun BlinkTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
-    MaterialTheme(
-        colorScheme = if (darkTheme) BlinkDarkScheme else BlinkLightScheme,
-        typography = BlinkTypography,
-        content = content,
-    )
+    val amriGoColors = if (darkTheme) AmriGoDarkColors else AmriGoLightColors
+    CompositionLocalProvider(LocalAmriGoColors provides amriGoColors) {
+        MaterialTheme(
+            colorScheme = if (darkTheme) BlinkDarkScheme else BlinkLightScheme,
+            typography = BlinkTypography,
+            content = content,
+        )
+    }
 }

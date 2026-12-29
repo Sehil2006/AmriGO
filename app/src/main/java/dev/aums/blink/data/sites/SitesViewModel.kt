@@ -4,12 +4,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class SiteSection {
     RESOURCES,
@@ -34,6 +36,12 @@ data class SiteFileOpenRequest(
 data class SitesUiState(
     val terms: List<SiteTerm> = emptyList(),
     val selectedTermTitle: String? = null,
+    /** Site ids with an incomplete (draft / not submitted) assignment. */
+    val incompleteAssignmentSiteIds: Set<String> = emptySet(),
+    /** Stable keys for the exact incomplete assignments behind the Sites dot. */
+    val incompleteAssignmentKeys: Set<String> = emptySet(),
+    /** Course-code -> course-name lookup shown under each site code. */
+    val courseNames: Map<String, String> = emptyMap(),
     val isLoadingSites: Boolean = true,
     /** True only for user-initiated list refreshes; silent first-load sync stays false. */
     val isRefreshing: Boolean = false,
@@ -62,6 +70,7 @@ data class SitesUiState(
     val assignmentErrorMessage: String? = null,
     val draftText: String = "",
     val pendingFiles: List<PendingSiteFile> = emptyList(),
+    val convertingPendingFileId: String? = null,
     val isSubmitting: Boolean = false,
     val removedAttachmentIds: Set<String> = emptySet(),
     val submitArmed: Boolean = false,
@@ -115,11 +124,45 @@ class SitesViewModel(
     private var detailJob: Job? = null
     private var submitJob: Job? = null
     private var fileJob: Job? = null
+    private var convertJob: Job? = null
 
     private val folderStack = ArrayDeque<Pair<String, String>>()
     private var nextPendingId = 0L
     private var nextOpenId = 0L
     private var started = false
+
+    init {
+        // Room-backed lookups for the Sites list extras: the Spark accent
+        // incomplete-assignment dot and the course name under each course code.
+        // They stay live as Home, a course page, or Attendance/Grades refresh.
+        viewModelScope.launch {
+            try {
+                repository.observeIncompleteAssignments().collect { incomplete ->
+                    _state.update {
+                        it.copy(
+                            incompleteAssignmentSiteIds = incomplete.siteIds,
+                            incompleteAssignmentKeys = incomplete.keys,
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Indicator stays on its last known value if the cache read fails.
+            }
+        }
+        viewModelScope.launch {
+            try {
+                repository.observeCourseNames().collect { names ->
+                    _state.update { it.copy(courseNames = names) }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Course names are optional; the list still renders the codes.
+            }
+        }
+    }
 
     // --- Sites list ---------------------------------------------------------
 
@@ -130,12 +173,18 @@ class SitesViewModel(
         loadSites(loadCache = true)
     }
 
-    fun refreshSites() {
+    /** User-initiated refresh (pull-to-refresh or retry on the Sites list). */
+    fun refreshSites() = refreshSites(userInitiated = true)
+
+    /** Background refresh from Home pull-to-refresh. */
+    fun refreshSitesSilently() = refreshSites(userInitiated = false)
+
+    private fun refreshSites(userInitiated: Boolean) {
         started = true
         _state.update {
             it.copy(
                 isLoadingSites = true,
-                isRefreshing = true,
+                isRefreshing = userInitiated,
                 sitesError = null,
                 sitesErrorMessage = null,
             )
@@ -228,6 +277,9 @@ class SitesViewModel(
             SitesUiState(
                 terms = current.terms,
                 selectedTermTitle = current.selectedTermTitle,
+                incompleteAssignmentSiteIds = current.incompleteAssignmentSiteIds,
+                incompleteAssignmentKeys = current.incompleteAssignmentKeys,
+                courseNames = current.courseNames,
                 isLoadingSites = false,
                 sitesError = current.sitesError,
                 sitesErrorMessage = current.sitesErrorMessage,
@@ -638,6 +690,7 @@ class SitesViewModel(
     fun openAssignment(detailUrl: String) {
         detailJob?.cancel()
         submitJob?.cancel()
+        convertJob?.cancel()
         val current = _state.value
         val targetSiteId = SitesEndpoints.siteIdFromUrl(detailUrl)
         val sameSite = targetSiteId != null && current.selectedSite?.id == targetSiteId
@@ -655,6 +708,7 @@ class SitesViewModel(
                     assignmentErrorMessage = null,
                     draftText = "",
                     pendingFiles = emptyList(),
+                    convertingPendingFileId = null,
                     isSubmitting = false,
                     removedAttachmentIds = emptySet(),
                     submitArmed = false,
@@ -667,6 +721,9 @@ class SitesViewModel(
                 SitesUiState(
                     terms = state.terms,
                     selectedTermTitle = state.selectedTermTitle,
+                    incompleteAssignmentSiteIds = state.incompleteAssignmentSiteIds,
+                    incompleteAssignmentKeys = state.incompleteAssignmentKeys,
+                    courseNames = state.courseNames,
                     isLoadingSites = state.isLoadingSites,
                     isRefreshing = state.isRefreshing,
                     sitesError = state.sitesError,
@@ -828,6 +885,7 @@ class SitesViewModel(
         assignmentSiteJob?.cancel()
         detailJob?.cancel()
         submitJob?.cancel()
+        convertJob?.cancel()
         _state.update {
             it.copy(
                 selectedAssignmentUrl = null,
@@ -837,6 +895,7 @@ class SitesViewModel(
                 assignmentErrorMessage = null,
                 draftText = "",
                 pendingFiles = emptyList(),
+                convertingPendingFileId = null,
                 removedAttachmentIds = emptySet(),
                 submitArmed = false,
                 submissionNotice = null,
@@ -878,13 +937,117 @@ class SitesViewModel(
 
     fun removePendingFile(id: String) {
         if (_state.value.isSubmitting) return
-        _state.update {
-            it.copy(
-                pendingFiles = it.pendingFiles.filterNot { file -> file.id == id },
+        if (_state.value.convertingPendingFileId == id) {
+            convertJob?.cancel()
+            convertJob = null
+        }
+        _state.update { current ->
+            current.copy(
+                pendingFiles = current.pendingFiles.filterNot { file -> file.id == id },
+                convertingPendingFileId = if (current.convertingPendingFileId == id) {
+                    null
+                } else {
+                    current.convertingPendingFileId
+                },
                 submitArmed = false,
                 submissionNotice = null,
                 fileError = null,
             )
+        }
+    }
+
+    fun renamePendingFile(id: String, newName: String) {
+        val state = _state.value
+        if (state.isSubmitting || state.convertingPendingFileId == id) return
+        val cleaned = newName.trim()
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .trim()
+            .take(160)
+        if (cleaned.isEmpty()) return
+        if (state.pendingFiles.none { file -> file.id == id }) return
+        _state.update { current ->
+            current.copy(
+                pendingFiles = current.pendingFiles.map { file ->
+                    if (file.id == id) file.copy(name = cleaned) else file
+                },
+                submitArmed = false,
+                submissionNotice = null,
+                submissionError = null,
+                fileError = null,
+            )
+        }
+    }
+
+    fun convertPendingFile(id: String) {
+        val state = _state.value
+        if (state.isSubmitting || state.convertingPendingFileId != null) return
+        val assignmentUrl = state.selectedAssignmentUrl ?: return
+        val file = state.pendingFiles.firstOrNull { pending -> pending.id == id } ?: return
+        if (!OfficeToPdfConverter.canConvert(file.name, file.mimeType)) return
+        val pdfFileName = OfficeToPdfConverter.pdfName(file.name)
+        convertJob?.cancel()
+        _state.update { current ->
+            current.copy(
+                convertingPendingFileId = id,
+                submitArmed = false,
+                submissionNotice = null,
+                submissionError = null,
+                fileError = null,
+            )
+        }
+        convertJob = viewModelScope.launch {
+            try {
+                val pdf = withContext(Dispatchers.Default) {
+                    OfficeToPdfConverter.convert(file.name, file.mimeType, file.bytes)
+                }
+                _state.update { current ->
+                    if (current.selectedAssignmentUrl != assignmentUrl) {
+                        current
+                    } else {
+                        current.copy(
+                            pendingFiles = current.pendingFiles.map { pending ->
+                                if (pending.id == id) {
+                                    pending.copy(
+                                        name = pdfFileName,
+                                        mimeType = "application/pdf",
+                                        bytes = pdf,
+                                    )
+                                } else {
+                                    pending
+                                }
+                            },
+                            convertingPendingFileId = if (current.convertingPendingFileId == id) {
+                                null
+                            } else {
+                                current.convertingPendingFileId
+                            },
+                            submitArmed = false,
+                            submissionNotice = null,
+                            submissionError = null,
+                            fileError = null,
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _state.update { current ->
+                    if (current.selectedAssignmentUrl != assignmentUrl) {
+                        current
+                    } else {
+                        current.copy(
+                            convertingPendingFileId = if (current.convertingPendingFileId == id) {
+                                null
+                            } else {
+                                current.convertingPendingFileId
+                            },
+                            fileError = "Couldn't convert ${file.name} to PDF. " +
+                                "Make sure it is a valid DOCX or PPTX file.",
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -894,6 +1057,12 @@ class SitesViewModel(
         val detail = state.assignmentDetail ?: return
         if (detail.submissionForm == null) return
         if (state.isSubmitting) return
+        if (state.convertingPendingFileId != null) {
+            _state.update {
+                it.copy(submissionError = "Wait for the file conversion to finish before saving.")
+            }
+            return
+        }
         val siteId = state.selectedSite?.id ?: return
         val tools = state.siteTools
         val finalize = state.submitArmed
@@ -1031,6 +1200,9 @@ class SitesViewModel(
             SitesUiState(
                 terms = current.terms,
                 selectedTermTitle = current.selectedTermTitle,
+                incompleteAssignmentSiteIds = current.incompleteAssignmentSiteIds,
+                incompleteAssignmentKeys = current.incompleteAssignmentKeys,
+                courseNames = current.courseNames,
                 isLoadingSites = false,
                 sitesError = current.sitesError,
                 sitesErrorMessage = current.sitesErrorMessage,
@@ -1043,6 +1215,7 @@ class SitesViewModel(
         sitesJob?.cancel()
         cancelSiteJobs()
         fileJob?.cancel()
+        convertJob?.cancel()
         folderStack.clear()
         started = false
         _state.value = SitesUiState(isLoadingSites = true)
@@ -1213,6 +1386,7 @@ class SitesViewModel(
         cancelSiteContextJobs()
         detailJob?.cancel()
         submitJob?.cancel()
+        convertJob?.cancel()
     }
 
     private fun cancelSiteContextJobs() {

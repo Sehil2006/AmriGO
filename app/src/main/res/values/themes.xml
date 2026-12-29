@@ -6,4 +6,16 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>
+
+    <!--
+        Launcher theme handled by AndroidX SplashScreen before MainActivity draws its first frame.
+        The system window is pure black with no visible icon and no system-side icon animation, so
+        CenterOutRevealSplash owns the center-outward reveal in Compose without a static logo flash.
+    -->
+    <style name="Theme.AumsBlink.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#000000</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_system_icon_blank</item>
+        <item name="windowSplashScreenAnimationDuration">0</item>
+        <item name="postSplashScreenTheme">@style/Theme.AumsBlink</item>
+    </style>
 </resources>

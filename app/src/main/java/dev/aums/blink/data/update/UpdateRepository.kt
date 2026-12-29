@@ -84,7 +84,12 @@ class UpdateRepository(
         onProgress: (Float?) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         val dir = File(appContext.cacheDir, "updates").apply { mkdirs() }
-        val target = File(dir, "AmriGO-${release.versionName}.apk")
+        val safeVersion = release.versionName
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .trim('.')
+            .take(64)
+            .ifBlank { "update" }
+        val target = File(dir, "AmriGO-$safeVersion.apk")
         val expected = release.apkSizeBytes
         if (target.exists() && target.length() > 0L &&
             (expected == null || target.length() == expected) &&

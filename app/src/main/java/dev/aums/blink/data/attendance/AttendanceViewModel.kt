@@ -47,18 +47,26 @@ class AttendanceViewModel(private val repository: AttendanceRepository) : ViewMo
                     report = cached,
                     error = null,
                     isSyncing = true,
-                    isRefreshing = true,
+                    isRefreshing = false,
                 )
             }
             fetchReport(semesterId, options)
         }
     }
 
-    fun refresh() {
+    /** User-initiated refresh (pull-to-refresh or retry on the Attendance screen). */
+    fun refresh() = refresh(userInitiated = true)
+
+    /** Background refresh from Home pull-to-refresh or Settings > Clear cache. */
+    fun refreshSilently() = refresh(userInitiated = false)
+
+    private fun refresh(userInitiated: Boolean) {
         syncJob?.cancel()
 
         syncJob = viewModelScope.launch {
-            _state.update { it.copy(isSyncing = true, isRefreshing = true, error = null) }
+            _state.update {
+                it.copy(isSyncing = true, isRefreshing = userInitiated, error = null)
+            }
             syncAll(probeKnownEmpty = true)
         }
     }

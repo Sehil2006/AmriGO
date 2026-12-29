@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Solid black on purpose. The AndroidX SplashScreen window is pure black (#000000), so this
+    valid, non-empty icon is completely invisible and the system splash is just a black screen.
+    It must not be empty or fully transparent: on newer Android versions the system starting
+    window rejects such a drawable ("Get attribute fail, return default") and falls back to the
+    launcher icon, which would flash a static logo before CenterOutRevealSplash runs.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M0,0h288v288h-288z" />
+</vector>

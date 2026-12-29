@@ -148,4 +148,34 @@ class UpdateModelsTest {
         assertNull(formatApkSize(null))
         assertNull(formatApkSize(0L))
     }
+
+    @Test
+    fun parse_rejectsNonGitHubOrNonHttpsAssetUrls() {
+        val json = """
+            {
+              "tag_name": "v0.7.3",
+              "assets": [
+                {
+                  "name": "AmriGO.apk",
+                  "url": "https://evil.example/AmriGO.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        assertNull(UpdateReleaseParser.parse(json))
+
+        val httpJson = """
+            {
+              "tag_name": "v0.7.3",
+              "assets": [
+                {
+                  "name": "AmriGO.apk",
+                  "url": "http://api.github.com/repos/Sehil2006/AmriGO/releases/assets/1"
+                }
+              ]
+            }
+        """.trimIndent()
+        assertNull(UpdateReleaseParser.parse(httpJson))
+    }
+
 }

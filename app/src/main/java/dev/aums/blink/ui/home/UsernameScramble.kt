@@ -24,10 +24,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.sp
 import dev.aums.blink.ui.LocalBlinkHomeSettled
 import kotlin.math.roundToInt
 import kotlin.random.Random
@@ -105,6 +109,12 @@ internal object UsernameScramble {
             }
         }
         return built.toString()
+    }
+
+    /** Font scale needed to keep a one-line name inside the available width. */
+    fun fitScale(availableWidth: Int, naturalWidth: Int): Float {
+        if (availableWidth <= 0 || naturalWidth <= 0 || naturalWidth <= availableWidth) return 1f
+        return availableWidth.toFloat() / naturalWidth.toFloat()
     }
 }
 
@@ -190,16 +200,11 @@ internal fun UsernameDecodeText(
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val availableWidth = constraints.maxWidth
         val measurer = rememberTextMeasurer()
-        val layout = remember(name, style, availableWidth, measurer) {
-            measurer.measure(
-                text = name,
-                style = style,
-                overflow = TextOverflow.Visible,
-                softWrap = true,
-                maxLines = Int.MAX_VALUE,
-                constraints = Constraints(maxWidth = availableWidth),
-            )
+        val fitted = remember(name, style, availableWidth, measurer) {
+            measureFittedName(name, style, availableWidth, measurer)
         }
+        val layout = fitted.layout
+        val textStyle = fitted.style
         val drawableIndices = remember(name) {
             name.indices.filter { !name[it].isWhitespace() }
         }
@@ -215,7 +220,7 @@ internal fun UsernameDecodeText(
                     key(index) {
                         Text(
                             text = shown[index].toString(),
-                            style = style,
+                            style = textStyle,
                             color = if (stillScrambling) scrambleColor else color,
                             softWrap = false,
                             maxLines = 1,
@@ -248,3 +253,53 @@ internal fun UsernameDecodeText(
         }
     }
 }
+
+private data class FittedNameText(
+    val style: TextStyle,
+    val layout: TextLayoutResult,
+)
+
+/**
+ * Measures the hero name on a single line, shrinking the font size when the
+ * natural width exceeds the available space so long student names never wrap.
+ */
+private fun measureFittedName(
+    name: String,
+    style: TextStyle,
+    availableWidth: Int,
+    measurer: TextMeasurer,
+): FittedNameText {
+    fun measure(textStyle: TextStyle): TextLayoutResult = measurer.measure(
+        text = name,
+        style = textStyle,
+        overflow = TextOverflow.Visible,
+        softWrap = false,
+        maxLines = 1,
+        constraints = Constraints(),
+    )
+
+    val base = measure(style)
+    val initialScale = UsernameScramble.fitScale(availableWidth, base.size.width)
+    if (initialScale >= 1f) return FittedNameText(style, base)
+
+    var scale = initialScale
+    var fittedStyle = scaleTextStyle(style, scale)
+    var fittedLayout = measure(fittedStyle)
+    var attempts = 0
+    while (fittedLayout.size.width > availableWidth && attempts < 4 && scale > 0.01f) {
+        scale *= UsernameScramble.fitScale(availableWidth, fittedLayout.size.width) * 0.997f
+        fittedStyle = scaleTextStyle(style, scale)
+        fittedLayout = measure(fittedStyle)
+        attempts++
+    }
+    return FittedNameText(fittedStyle, fittedLayout)
+}
+
+private fun scaleTextStyle(style: TextStyle, scale: Float): TextStyle = style.copy(
+    fontSize = style.fontSize.scaledBy(scale),
+    lineHeight = style.lineHeight.scaledBy(scale),
+    letterSpacing = style.letterSpacing.scaledBy(scale),
+)
+
+private fun TextUnit.scaledBy(scale: Float): TextUnit =
+    if (this == TextUnit.Unspecified) this else (value * scale).sp

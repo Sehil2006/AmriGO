@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -12,8 +13,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -24,6 +28,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -39,6 +44,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -56,13 +62,19 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MenuAnchorPosition
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.MenuItemColors
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -82,6 +94,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -89,8 +102,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -99,17 +115,32 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.FileProvider
 import dev.aums.blink.data.sites.AssignmentDetail
 import dev.aums.blink.data.sites.AssignmentSummary
 import dev.aums.blink.data.sites.CourseSite
+import dev.aums.blink.data.sites.InstructionContent
+import dev.aums.blink.data.sites.InstructionLink
+import dev.aums.blink.data.sites.InstructionSegment
+import dev.aums.blink.data.sites.OfficeToPdfConverter
 import dev.aums.blink.data.sites.PendingSiteFile
 import dev.aums.blink.data.sites.ResourceEntry
 import dev.aums.blink.data.sites.SiteAttachment
+import dev.aums.blink.data.sites.SiteListInfo
 import dev.aums.blink.data.sites.SiteSection
 import dev.aums.blink.data.sites.SiteTerm
 import dev.aums.blink.data.sites.SiteTermSelection
@@ -119,6 +150,7 @@ import dev.aums.blink.data.sites.sitesErrorMessage
 import dev.aums.blink.ui.DetailBackMotion
 import dev.aums.blink.ui.DetailForwardMotion
 import dev.aums.blink.ui.LocalBlinkTabBarBottomInset
+import dev.aums.blink.ui.ScrollToTopEffect
 import dev.aums.blink.ui.components.AmriGoLoadingIndicator
 import dev.aums.blink.ui.components.AmriGoPullToRefreshBox
 import dev.aums.blink.ui.components.FileTypeIcon
@@ -157,6 +189,8 @@ data class SitesActions(
     val updateDraftText: (String) -> Unit,
     val addPendingFile: (String, String?, ByteArray) -> Unit,
     val removePendingFile: (String) -> Unit,
+    val renamePendingFile: (String, String) -> Unit,
+    val convertPendingFile: (String) -> Unit,
     val removeSubmittedAttachment: (SiteAttachment) -> Unit,
     val submitStep: () -> Unit,
     val openFile: (String, String) -> Unit,
@@ -170,6 +204,8 @@ private val CardShape = RoundedCornerShape(24.dp)
 private val TileShape = RoundedCornerShape(16.dp)
 private val ControlShape = RoundedCornerShape(16.dp)
 private val PillShape = RoundedCornerShape(50)
+private val MenuShape = RoundedCornerShape(20.dp)
+private val MenuItemShape = RoundedCornerShape(12.dp)
 private const val MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 private const val MAX_ATTACHMENTS = 5
 
@@ -208,6 +244,67 @@ private val PaperclipIcon: ImageVector by lazy {
             close()
         }
     }.build()
+}
+
+private val MoreVertOutlinedIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "MoreVertOutlined",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(
+            fill = null,
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.6f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            circle(12f, 6f, 1.5f)
+            circle(12f, 12f, 1.5f)
+            circle(12f, 18f, 1.5f)
+        }
+    }.build()
+}
+
+private val MoreVertFilledIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "MoreVertFilled",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(fill = SolidColor(Color.Black)) {
+            circle(12f, 6f, 2f)
+            circle(12f, 12f, 2f)
+            circle(12f, 18f, 2f)
+        }
+    }.build()
+}
+
+private fun PathBuilder.circle(cx: Float, cy: Float, radius: Float) {
+    moveTo(cx + radius, cy)
+    arcTo(
+        horizontalEllipseRadius = radius,
+        verticalEllipseRadius = radius,
+        theta = 0f,
+        isMoreThanHalf = true,
+        isPositiveArc = true,
+        x1 = cx - radius,
+        y1 = cy,
+    )
+    arcTo(
+        horizontalEllipseRadius = radius,
+        verticalEllipseRadius = radius,
+        theta = 0f,
+        isMoreThanHalf = true,
+        isPositiveArc = true,
+        x1 = cx + radius,
+        y1 = cy,
+    )
+    close()
 }
 
 @Composable
@@ -685,6 +782,8 @@ private fun SitesListPane(
     currentSemesterLabel: String?,
 ) {
     val tabBarBottomInset = LocalBlinkTabBarBottomInset.current
+    val listState = rememberLazyListState()
+    ScrollToTopEffect(listState)
     val selectedTermTitle = SiteTermSelection.resolve(state.terms, state.selectedTermTitle)
     val selectedTerm = state.terms.firstOrNull { term -> term.title == selectedTermTitle }
     val chipLabels = SiteTermSelection.chipLabels(state.terms, currentSemesterLabel)
@@ -695,6 +794,7 @@ private fun SitesListPane(
         modifier = Modifier.fillMaxSize(),
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = 24.dp,
@@ -754,7 +854,11 @@ private fun SitesListPane(
                         item(key = "term:${selectedTerm.title}") {
                             TermHeader(title = selectedTerm.title, count = selectedTerm.sites.size)
                         }
-                        if (selectedTerm.sites.isEmpty()) {
+                        val orderedSites = SiteListInfo.prioritizeIncomplete(
+                            selectedTerm.sites,
+                            state.incompleteAssignmentSiteIds,
+                        )
+                        if (orderedSites.isEmpty()) {
                             item(key = "term-empty") {
                                 EmptyBlock(
                                     title = "No sites this semester",
@@ -763,10 +867,15 @@ private fun SitesListPane(
                             }
                         }
                         items(
-                            items = selectedTerm.sites,
+                            items = orderedSites,
                             key = { site -> "site:${site.id}" },
                         ) { site ->
-                            SiteCard(site = site, onClick = { actions.openSite(site.id) })
+                            SiteCard(
+                                site = site,
+                                hasIncompleteAssignments =
+                                    site.id in state.incompleteAssignmentSiteIds,
+                                onClick = { actions.openSite(site.id) },
+                            )
                         }
                     }
                 }
@@ -903,7 +1012,11 @@ private fun TermHeader(title: String, count: Int) {
 }
 
 @Composable
-private fun SiteCard(site: CourseSite, onClick: () -> Unit) {
+private fun SiteCard(
+    site: CourseSite,
+    hasIncompleteAssignments: Boolean,
+    onClick: () -> Unit,
+) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -918,14 +1031,25 @@ private fun SiteCard(site: CourseSite, onClick: () -> Unit) {
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = site.displayTitle,
-                style = AmriGoType.Wordmark,
-                color = AmriGo.OnSurface,
-                modifier = Modifier.weight(1f),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = site.displayTitle,
+                    style = AmriGoType.Wordmark,
+                    color = AmriGo.OnSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (hasIncompleteAssignments) {
+                Spacer(Modifier.width(10.dp))
+                Box(
+                    modifier = Modifier
+                        .size(12.dp)
+                        .clip(CircleShape)
+                        .background(AmriGo.Pending)
+                        .semantics { contentDescription = "Incomplete assignment" },
+                )
+            }
             Spacer(Modifier.width(10.dp))
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -1009,8 +1133,13 @@ private fun SiteDetailPane(
                 }
             }
 
-            if (state.toolsError != null &&
-                (tools != null || section == SiteSection.RESOURCES)
+            if (SiteListInfo.showToolsErrorBanner(
+                    section = section,
+                    tools = tools,
+                    toolsError = state.toolsError,
+                    resourceError = state.resourceError,
+                    assignmentsError = state.assignmentsError,
+                )
             ) {
                 item(key = "tools-banner") {
                     InlineErrorBanner(
@@ -1188,6 +1317,7 @@ private fun SectionSwitcher(
                 .padding(4.dp)
                 .height(40.dp),
         ) {
+            val indicatorColor = AmriGo.Primary
             Canvas(modifier = Modifier.matchParentSize()) {
                 val count = sections.size
                 if (count == 0 || size.width <= 0f || size.height <= 0f) return@Canvas
@@ -1205,7 +1335,7 @@ private fun SectionSwitcher(
                 val top = (size.height - height) / 2f
                 val radius = CornerRadius(height / 2f, height / 2f)
                 drawRoundRect(
-                    color = AmriGo.Primary,
+                    color = indicatorColor,
                     topLeft = Offset(left, top),
                     size = Size(width, height),
                     cornerRadius = radius,
@@ -1588,13 +1718,25 @@ private fun AssignmentCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = assignment.title,
-                    style = AmriGoType.Title,
-                    color = AmriGo.OnSurface,
-                )
-                Spacer(Modifier.height(10.dp))
-                StatusChip(status = assignment.status)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = assignment.title,
+                        style = AmriGoType.Title,
+                        color = AmriGo.OnSurface,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    StatusChip(
+                        status = assignment.status,
+                        modifier = Modifier.widthIn(max = 150.dp),
+                        compact = true,
+                    )
+                }
                 if (assignment.dueDate.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1627,7 +1769,11 @@ private fun AssignmentCard(
 }
 
 @Composable
-private fun StatusChip(status: String) {
+private fun StatusChip(
+    status: String,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+) {
     val text = status.trim().ifBlank { "Status unavailable" }
     val submitted = text.startsWith("Submitted", ignoreCase = true)
     val draft = text.contains("Draft", ignoreCase = true)
@@ -1647,6 +1793,7 @@ private fun StatusChip(status: String) {
         else -> AmriGo.Outline
     }
     Surface(
+        modifier = modifier,
         shape = PillShape,
         color = container,
         contentColor = content,
@@ -1654,8 +1801,15 @@ private fun StatusChip(status: String) {
     ) {
         Text(
             text = text,
-            style = AmriGoType.Chip,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            style = if (compact) {
+                AmriGoType.Chip.copy(fontSize = 11.sp, lineHeight = 15.sp)
+            } else {
+                AmriGoType.Chip
+            },
+            modifier = Modifier.padding(
+                horizontal = if (compact) 8.dp else 10.dp,
+                vertical = if (compact) 3.dp else 4.dp,
+            ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1825,10 +1979,11 @@ private fun LazyListScope.assignmentDetailItems(
     if (detail.instructions.isNotBlank()) {
         item(key = "instructions") {
             SectionCard(title = "INSTRUCTIONS") {
-                Text(
+                InstructionBody(
                     text = detail.instructions,
-                    style = AmriGoType.Body,
-                    color = AmriGo.OnSurface,
+                    links = detail.instructionLinks,
+                    enabled = !state.isSubmitting,
+                    onOpenPortalFile = actions.openFile,
                 )
             }
         }
@@ -1911,9 +2066,12 @@ private fun LazyListScope.assignmentDetailItems(
                 pendingFiles = state.pendingFiles,
                 existingCount = visibleSubmitted.size,
                 isSubmitting = state.isSubmitting,
+                convertingFileId = state.convertingPendingFileId,
                 downloadingKey = state.isDownloadingUrl,
                 onPickFile = onPickFile,
                 onOpenPending = actions.openPendingFile,
+                onRenamePending = actions.renamePendingFile,
+                onConvertPending = actions.convertPendingFile,
                 onRemovePending = actions.removePendingFile,
             )
         }
@@ -1930,7 +2088,7 @@ private fun LazyListScope.assignmentDetailItems(
             detail = detail,
             isLoading = state.isLoadingAssignment,
             isSubmitting = state.isSubmitting,
-            enabled = !state.isSubmitting,
+            enabled = !state.isSubmitting && state.convertingPendingFileId == null,
             submitArmed = state.submitArmed,
             onSubmit = onRequestSubmit,
         )
@@ -2026,6 +2184,73 @@ private fun AssignmentSummaryCard(detail: AssignmentDetail) {
                 }
             }
         }
+    }
+}
+
+/**
+ * Renders the assignment instructions with working links. Real anchors parsed
+ * from the portal HTML ("Questions here") and bare URLs typed in the text both
+ * become underlined primary-coloured links. Portal content files are downloaded
+ * with the AUMS session and opened in the document viewer; every other http(s)
+ * link opens in the device browser.
+ */
+@Composable
+private fun InstructionBody(
+    text: String,
+    links: List<InstructionLink>,
+    enabled: Boolean,
+    onOpenPortalFile: (String, String) -> Unit,
+) {
+    val context = LocalContext.current
+    val linkColor = AmriGo.Primary
+    val linkStyle = SpanStyle(
+        color = linkColor,
+        textDecoration = TextDecoration.Underline,
+    )
+    val annotated = remember(text, links, enabled, onOpenPortalFile, linkStyle, linkColor) {
+        val linkStyles = TextLinkStyles(
+            style = linkStyle,
+            pressedStyle = linkStyle.copy(color = linkColor.copy(alpha = 0.7f)),
+        )
+        buildAnnotatedString {
+            InstructionContent.segments(text, links).forEach { segment ->
+                when (segment) {
+                    is InstructionSegment.PlainText -> append(segment.text)
+                    is InstructionSegment.WebLink -> withLink(
+                        LinkAnnotation.Clickable(
+                            tag = segment.url,
+                            styles = linkStyles,
+                        ) {
+                            if (!enabled) return@Clickable
+                            if (InstructionContent.isPortalContentUrl(segment.url)) {
+                                onOpenPortalFile(segment.url, segment.text)
+                            } else {
+                                openExternalLink(context, segment.url)
+                            }
+                        },
+                    ) {
+                        append(segment.text)
+                    }
+                }
+            }
+        }
+    }
+    Text(
+        text = annotated,
+        style = AmriGoType.Body,
+        color = AmriGo.OnSurface,
+    )
+}
+
+private fun openExternalLink(context: Context, url: String) {
+    val parsed = runCatching { Uri.parse(url) }.getOrNull() ?: return
+    val scheme = parsed.scheme.orEmpty().lowercase()
+    if (scheme != "https" && scheme != "http") return
+    val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
+        addCategory(Intent.CATEGORY_BROWSABLE)
+    }
+    if (runCatching { context.startActivity(intent) }.isFailure) {
+        Toast.makeText(context, "No app available to open this link", Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -2148,13 +2373,17 @@ private fun PendingFilesCard(
     pendingFiles: List<PendingSiteFile>,
     existingCount: Int,
     isSubmitting: Boolean,
+    convertingFileId: String?,
     downloadingKey: String?,
     onPickFile: () -> Unit,
     onOpenPending: (String) -> Unit,
+    onRenamePending: (String, String) -> Unit,
+    onConvertPending: (String) -> Unit,
     onRemovePending: (String) -> Unit,
 ) {
     val total = existingCount + pendingFiles.size
     val canAddMore = total < MAX_ATTACHMENTS && !isSubmitting
+    var renameTarget by remember { mutableStateOf<PendingSiteFile?>(null) }
 
     SectionCard(title = "ATTACHMENTS (${total.coerceAtMost(MAX_ATTACHMENTS)}/$MAX_ATTACHMENTS)") {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2168,18 +2397,21 @@ private fun PendingFilesCard(
 
             pendingFiles.forEach { file ->
                 val downloading = downloadingKey == "pending:${file.id}"
+                val converting = convertingFileId == file.id
+                val busy = downloading || converting
+                var menuOpen by remember(file.id) { mutableStateOf(false) }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(ControlShape)
                         .background(AmriGo.Surface)
-                        .clickable(enabled = !isSubmitting && !downloading) {
+                        .clickable(enabled = !isSubmitting && !busy) {
                             onOpenPending(file.id)
                         }
                         .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (downloading) {
+                    if (busy) {
                         AmriGoLoadingIndicator(modifier = Modifier.size(18.dp))
                     } else {
                         FileTypeIcon(
@@ -2198,21 +2430,51 @@ private fun PendingFilesCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "Tap to preview · uploads with your draft",
+                            text = if (converting) {
+                                "Converting to PDF…"
+                            } else {
+                                "Tap to preview · uploads with your draft"
+                            },
                             style = AmriGoType.Caption,
                             color = AmriGo.OnSurfaceVariant,
                         )
                     }
-                    IconButton(
-                        onClick = { onRemovePending(file.id) },
-                        enabled = !isSubmitting,
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Remove ${file.name}",
-                            tint = AmriGo.OnSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
+                    Box {
+                        IconButton(
+                            onClick = { menuOpen = true },
+                            enabled = !isSubmitting && !busy,
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (menuOpen) {
+                                    MoreVertFilledIcon
+                                } else {
+                                    MoreVertOutlinedIcon
+                                },
+                                contentDescription = "File options for ${file.name}",
+                                tint = AmriGo.OnSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        PendingFileOptionsMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
+                            canConvert = OfficeToPdfConverter.canConvert(file.name, file.mimeType),
+                            renameEnabled = !isSubmitting,
+                            convertEnabled = !isSubmitting && convertingFileId == null,
+                            deleteEnabled = !isSubmitting,
+                            onRename = {
+                                menuOpen = false
+                                renameTarget = file
+                            },
+                            onConvert = {
+                                menuOpen = false
+                                onConvertPending(file.id)
+                            },
+                            onDelete = {
+                                menuOpen = false
+                                onRemovePending(file.id)
+                            },
                         )
                     }
                 }
@@ -2246,6 +2508,244 @@ private fun PendingFilesCard(
             }
         }
     }
+
+    renameTarget?.let { target ->
+        RenamePendingFileDialog(
+            file = target,
+            onDismiss = { renameTarget = null },
+            onConfirm = { newName ->
+                onRenamePending(target.id, newName)
+                renameTarget = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun PendingFileOptionsMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    canConvert: Boolean,
+    renameEnabled: Boolean,
+    convertEnabled: Boolean,
+    deleteEnabled: Boolean,
+    onRename: () -> Unit,
+    onConvert: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val expandedState = remember { MutableTransitionState(false) }
+    expandedState.targetState = expanded
+    if (!expandedState.currentState && !expandedState.targetState) return
+
+    val positionProvider = MenuDefaults.rememberDropdownMenuPopupPositionProvider(
+        dropdownMenuAnchorPosition = MenuAnchorPosition.Below,
+        offset = DpOffset(0.dp, 4.dp),
+    )
+    val liftDistance = with(LocalDensity.current) { 8.dp.toPx() }
+
+    Popup(
+        onDismissRequest = onDismissRequest,
+        popupPositionProvider = positionProvider,
+        properties = PopupProperties(focusable = true),
+    ) {
+        val transition = rememberTransition(expandedState, label = "PendingFileOptions")
+        val scale by transition.animateFloat(
+            transitionSpec = {
+                if (targetState) {
+                    spring(dampingRatio = 0.74f, stiffness = 520f)
+                } else {
+                    tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                }
+            },
+            label = "PendingFileOptionsScale",
+        ) { shown -> if (shown) 1f else 0.86f }
+        val alpha by transition.animateFloat(
+            transitionSpec = {
+                if (targetState) {
+                    tween(durationMillis = 150, easing = FastOutSlowInEasing)
+                } else {
+                    tween(durationMillis = 100, easing = FastOutSlowInEasing)
+                }
+            },
+            label = "PendingFileOptionsAlpha",
+        ) { shown -> if (shown) 1f else 0f }
+        val offsetY by transition.animateFloat(
+            transitionSpec = {
+                if (targetState) {
+                    spring(dampingRatio = 0.78f, stiffness = 480f)
+                } else {
+                    tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                }
+            },
+            label = "PendingFileOptionsLift",
+        ) { shown -> if (shown) 0f else liftDistance }
+
+        Surface(
+            modifier = Modifier.graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                this.alpha = alpha
+                translationY = offsetY
+                transformOrigin = positionProvider.transformOrigin
+            },
+            shape = MenuShape,
+            color = AmriGo.SurfaceRaised,
+            contentColor = AmriGo.OnSurface,
+            tonalElevation = 0.dp,
+            shadowElevation = 10.dp,
+            border = BorderStroke(1.dp, AmriGo.Outline),
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(IntrinsicSize.Max)
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+            ) {
+                PendingMenuAction(
+                    text = "Rename",
+                    onClick = onRename,
+                    enabled = renameEnabled,
+                    colors = pendingMenuColors(),
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                )
+                if (canConvert) {
+                    PendingMenuAction(
+                        text = "Convert to PDF",
+                        onClick = onConvert,
+                        enabled = convertEnabled,
+                        colors = pendingMenuColors(),
+                        icon = {
+                            FileTypeIcon(
+                                name = "file.pdf",
+                                mimeType = "application/pdf",
+                                size = 20.dp,
+                                modifier = Modifier.alpha(if (convertEnabled) 1f else 0.45f),
+                            )
+                        },
+                    )
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    color = AmriGo.OutlineSubtle,
+                )
+                PendingMenuAction(
+                    text = "Delete",
+                    onClick = onDelete,
+                    enabled = deleteEnabled,
+                    colors = pendingMenuColors(
+                        textColor = AmriGo.Danger,
+                        iconColor = AmriGo.Danger,
+                    ),
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingMenuAction(
+    text: String,
+    onClick: () -> Unit,
+    enabled: Boolean,
+    colors: MenuItemColors,
+    icon: @Composable () -> Unit,
+) {
+    DropdownMenuItem(
+        text = {
+            Text(
+                text = text,
+                style = AmriGoType.Label,
+            )
+        },
+        onClick = onClick,
+        shape = MenuItemShape,
+        leadingIcon = icon,
+        enabled = enabled,
+        colors = colors,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp),
+    )
+}
+
+@Composable
+private fun pendingMenuColors(
+    textColor: Color = AmriGo.OnSurface,
+    iconColor: Color = AmriGo.OnSurfaceVariant,
+): MenuItemColors = MenuItemColors(
+    textColor = textColor,
+    leadingIconColor = iconColor,
+    trailingIconColor = iconColor,
+    disabledTextColor = AmriGo.Muted,
+    disabledLeadingIconColor = AmriGo.Muted,
+    disabledTrailingIconColor = AmriGo.Muted,
+)
+
+@Composable
+private fun RenamePendingFileDialog(
+    file: PendingSiteFile,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var name by remember(file.id) { mutableStateOf(file.name) }
+    val trimmed = name.trim()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = AmriGo.SurfaceRaised,
+        titleContentColor = AmriGo.OnSurface,
+        textContentColor = AmriGo.OnSurfaceVariant,
+        title = { Text("Rename attachment") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { value -> name = value.replace('\n', ' ') },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("File name") },
+                    shape = ControlShape,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = AmriGo.OnSurface,
+                        unfocusedTextColor = AmriGo.OnSurface,
+                        cursorColor = AmriGo.Primary,
+                        focusedBorderColor = AmriGo.Primary,
+                        unfocusedBorderColor = AmriGo.Outline,
+                        focusedLabelColor = AmriGo.Primary,
+                        unfocusedLabelColor = AmriGo.OnSurfaceVariant,
+                    ),
+                )
+                Text(
+                    text = "Keep the file extension so it opens and uploads correctly.",
+                    style = AmriGoType.Caption,
+                    color = AmriGo.OnSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(trimmed) },
+                enabled = trimmed.isNotEmpty(),
+            ) {
+                Text("Rename", color = AmriGo.Primary)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = AmriGo.OnSurfaceVariant)
+            }
+        },
+    )
 }
 
 @Composable

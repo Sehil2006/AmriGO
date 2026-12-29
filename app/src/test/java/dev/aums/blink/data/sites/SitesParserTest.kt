@@ -445,6 +445,109 @@ class SitesParserTest {
     }
 
     @Test
+    fun `parseAssignmentDetail keeps real anchor links inside instructions`() {
+        val html = """
+            <div class="portletBody">
+              <h3>Lab Exercise 3 <span class="highlight"> - Not Started</span></h3>
+              <div class="itemSummary">
+                <div class="row"><div class="col"><div class="itemSummaryHeader">Title</div></div><div class="col"><div class="itemSummaryValue">Lab Exercise 3 - CSS Basics</div></div></div>
+                <div class="row"><div class="col"><div class="itemSummaryHeader">Status</div></div><div class="col"><div class="itemSummaryValue">Not Started</div></div></div>
+              </div>
+              <h4>Instructions</h4>
+              <p><a href="https://forms.gle/AbC123" target="_blank" rel="noopener">Questions here</a></p>
+              <h4>Additional resources for assignment</h4>
+              <p>No attachments yet</p>
+            </div>
+        """.trimIndent()
+
+        val detail = SitesParser.parseAssignmentDetail(
+            html = html,
+            baseUrl = "$base/portal/site/65024/tool/asn-uuid?panel=Main",
+            sourceUrl = "detail-url",
+        )
+        assertNotNull(detail)
+        detail!!
+        assertEquals("Questions here", detail.instructions)
+        assertEquals(
+            listOf(InstructionLink(text = "Questions here", url = "https://forms.gle/AbC123")),
+            detail.instructionLinks,
+        )
+    }
+
+    @Test
+    fun `parseAssignmentDetail resolves relative instruction links and upgrades portal http links`() {
+        val html = """
+            <div class="portletBody">
+              <h3>Lab 5 - Not Started</h3>
+              <div class="itemSummary">
+                <div class="row"><div class="col"><div class="itemSummaryHeader">Title</div></div><div class="col"><div class="itemSummaryValue">Lab 5</div></div></div>
+              </div>
+              <h4>Instructions</h4>
+              <div class="instruction">
+                <p>Download <a href="/access/content/attachment/65024/Assignments/q1/Questions.pdf">the questions</a> and read <a href="http://aumsam.amrita.edu/access/content/group/65024/brief.pdf">the brief</a>.</p>
+                <p>Ignore <a href="javascript:void(0)">this</a> and <a href="mailto:teacher@amrita.edu">email</a>; see also www.example.org/help.</p>
+              </div>
+              <h4>Additional resources for assignment</h4>
+            </div>
+        """.trimIndent()
+
+        val detail = SitesParser.parseAssignmentDetail(
+            html = html,
+            baseUrl = "$base/portal/site/65024/tool/asn-uuid?panel=Main",
+            sourceUrl = "detail-url",
+        )
+        assertNotNull(detail)
+        detail!!
+        assertEquals(
+            "Download the questions and read the brief. " +
+                "Ignore this and email; see also www.example.org/help.",
+            detail.instructions,
+        )
+        assertEquals(
+            listOf(
+                InstructionLink(
+                    text = "the questions",
+                    url = "$base/access/content/attachment/65024/Assignments/q1/Questions.pdf",
+                ),
+                InstructionLink(
+                    text = "the brief",
+                    url = "$base/access/content/group/65024/brief.pdf",
+                ),
+            ),
+            detail.instructionLinks,
+        )
+    }
+
+    @Test
+    fun `parseAssignmentDetail keeps instruction links when instructions fall back to assignment text`() {
+        val html = """
+            <div class="portletBody">
+              <h3>Lab 6 - Not Started</h3>
+              <div class="itemSummary">
+                <div class="row"><div class="col"><div class="itemSummaryHeader">Title</div></div><div class="col"><div class="itemSummaryValue">Lab 6</div></div></div>
+              </div>
+              <h4>Instructions</h4>
+              <h4>Additional resources for assignment</h4>
+              <h4>Assignment Text</h4>
+              <p class="instruction">Read <a href="https://example.com/guide">the guide</a> first.</p>
+            </div>
+        """.trimIndent()
+
+        val detail = SitesParser.parseAssignmentDetail(
+            html = html,
+            baseUrl = "$base/portal/site/65024/tool/asn-uuid?panel=Main",
+            sourceUrl = "detail-url",
+        )
+        assertNotNull(detail)
+        detail!!
+        assertEquals("Read the guide first.", detail.instructions)
+        assertEquals(
+            listOf(InstructionLink(text = "the guide", url = "https://example.com/guide")),
+            detail.instructionLinks,
+        )
+    }
+
+    @Test
     fun `parseAssignmentDetail handles submitted summary table and submitted attachments`() {
         val html = """
             <div class="portletBody">

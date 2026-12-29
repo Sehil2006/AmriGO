@@ -22,6 +22,7 @@ import dev.aums.blink.data.sites.SiteFileStore
 import dev.aums.blink.data.sites.SitesApi
 import dev.aums.blink.data.sites.SitesRepository
 import dev.aums.blink.data.secure.KeystoreSecureStore
+import dev.aums.blink.ui.BlinkTabDotAckStore
 import kotlinx.coroutines.flow.Flow
 
 class BlinkApplication : Application() {
@@ -65,6 +66,11 @@ class BlinkApplication : Application() {
         CreditOverrideStore(this)
     }
 
+    /** Acknowledged floating-tab notification dots, per account. */
+    val tabDotAckStore: BlinkTabDotAckStore by lazy {
+        BlinkTabDotAckStore(this)
+    }
+
     val authRepository: AuthRepository by lazy {
         AuthRepository(
             secureStore = KeystoreSecureStore(this),
@@ -83,6 +89,7 @@ class BlinkApplication : Application() {
         gradesCache.clearAll()
         sitesCache.clearAll()
         database.homeSeenDao().clearAll()
+        tabDotAckStore.clearAll()
         // Only temporary preview/picked copies are cleared; files saved under
         // the user's AUMS download folder stay on the device.
         siteFileStore.clearAll()

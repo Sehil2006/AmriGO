@@ -41,6 +41,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -70,6 +72,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -91,20 +94,24 @@ import dev.aums.blink.data.profile.ProgramBranchFormatter
 import dev.aums.blink.data.update.UpdateUiState
 import dev.aums.blink.data.update.formatApkSize
 import dev.aums.blink.ui.LocalBlinkHomeSettled
+import dev.aums.blink.ui.LocalBlinkTabActive
 import dev.aums.blink.ui.LocalBlinkTabBarBottomInset
 import dev.aums.blink.ui.LocalBlinkTopBarAvatarCenter
 import dev.aums.blink.ui.LocalHomeAvatarFlight
+import dev.aums.blink.ui.ScrollToTopEffect
 import dev.aums.blink.ui.components.AmriGoLoadingIndicator
 import dev.aums.blink.ui.components.AmriGoPullToRefreshBox
 import dev.aums.blink.ui.components.RelativeTime
 import dev.aums.blink.ui.components.StudentAvatar
 import dev.aums.blink.ui.components.UpdateDownloadIcon
+import dev.aums.blink.ui.components.rememberPullToRefreshContentOffsetPx
 import dev.aums.blink.ui.theme.AmriGo
 import dev.aums.blink.ui.theme.AmriGoType
 import java.util.Calendar
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 
 
 private val CardShape = RoundedCornerShape(24.dp)
@@ -131,10 +138,23 @@ fun HomeScreen(
     onInstallUpdate: () -> Unit,
 ) {
     val listState = rememberLazyListState()
+    val pullState = rememberPullToRefreshState()
+    val pullThresholdPx = with(LocalDensity.current) {
+        PullToRefreshDefaults.PositionalThreshold.toPx()
+    }
+    val pullRefreshing = state.isRefreshing && !state.isInitialLoading
+    val pullOffset = rememberPullToRefreshContentOffsetPx(
+        state = pullState,
+        isRefreshing = pullRefreshing,
+        thresholdPx = pullThresholdPx,
+    )
     val tabBarBottomInset = LocalBlinkTabBarBottomInset.current
     val headerAvatarCenter = LocalBlinkTopBarAvatarCenter.current
     val homeSettled = LocalBlinkHomeSettled.current
+    val tabActive = LocalBlinkTabActive.current
     val avatarFlight = LocalHomeAvatarFlight.current
+
+    ScrollToTopEffect(listState)
     var heroAvatarCenter by remember { mutableStateOf<Offset?>(null) }
     val heroCoordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
 
@@ -145,7 +165,10 @@ fun HomeScreen(
             val coords = heroCoordsHolder[0]
             val atTop = listState.firstVisibleItemIndex == 0 &&
                 listState.firstVisibleItemScrollOffset == 0
-            if (coords != null && coords.isAttached && atTop) {
+            // Only capture the hero slot in its resting geometry; while the
+            // pull-to-refresh wrapper translates the list, boundsInRoot moves
+            // with it and would corrupt the avatar flight baseline.
+            if (coords != null && coords.isAttached && atTop && pullOffset.value == 0f) {
                 heroAvatarCenter = coords.boundsInRoot().center
             }
         }
@@ -157,12 +180,14 @@ fun HomeScreen(
     // as a live snapshot State read by the shell/overlay directly (no
     // SideEffect publication), so top-bar and flight updates land in the same
     // frame as the scroll instead of lagging behind by a composition pass.
-    val collapseProgress = remember(headerAvatarCenter, listState) {
+    val collapseProgress = remember(headerAvatarCenter, listState, pullOffset) {
         derivedStateOf {
             val start = heroAvatarCenter
             val end = headerAvatarCenter
+            val pull = pullOffset.value
             if (start != null && end != null) {
-                val distance = (start.y - end.y).coerceAtLeast(1f)
+                val effectiveStartY = start.y + pull
+                val distance = (effectiveStartY - end.y).coerceAtLeast(1f)
                 val scrolled = if (listState.firstVisibleItemIndex > 0) {
                     distance
                 } else {
@@ -173,7 +198,8 @@ fun HomeScreen(
                 if (listState.firstVisibleItemIndex > 0) {
                     1f
                 } else {
-                    (listState.firstVisibleItemScrollOffset / 240f).coerceIn(0f, 1f)
+                    ((listState.firstVisibleItemScrollOffset + pull) / 240f)
+                        .coerceIn(0f, 1f)
                 }
             }
         }
@@ -200,7 +226,10 @@ fun HomeScreen(
         Calendar.getInstance().apply { timeInMillis = now }.get(Calendar.HOUR_OF_DAY),
     )
 
-    LaunchedEffect(state.assignments, state.updates) {
+    // Pages stay composed off-screen for smooth pill switches, so only mark
+    // feed items seen while Home is the active tab.
+    LaunchedEffect(state.assignments, state.updates, tabActive) {
+        if (!tabActive) return@LaunchedEffect
         val keys = (state.assignments + state.updates)
             .flatMap { it.memberKeys }
             .distinct()
@@ -209,15 +238,17 @@ fun HomeScreen(
 
     SideEffect {
         avatarFlight?.progressSource = collapseProgress
+        avatarFlight?.pullOffsetSource = pullOffset
         avatarFlight?.startCenter = heroAvatarCenter
     }
 
+    val heroGlow = AmriGo.Primary
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(AmriGo.Surface),
     ) {
-        // Subtle radial teal glow behind the hero.
+        // Subtle radial glow behind the hero.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -226,7 +257,7 @@ fun HomeScreen(
                     drawRect(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                AmriGo.Primary.copy(alpha = 0.09f),
+                                heroGlow.copy(alpha = 0.09f),
                                 Color.Transparent,
                             ),
                             center = Offset(size.width * 0.22f, size.height * 0.28f),
@@ -238,8 +269,9 @@ fun HomeScreen(
 
         Column(modifier = Modifier.fillMaxSize()) {
             AmriGoPullToRefreshBox(
-                isRefreshing = state.isRefreshing && !state.isInitialLoading,
+                isRefreshing = pullRefreshing,
                 onRefresh = onRefresh,
+                state = pullState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
@@ -272,7 +304,7 @@ fun HomeScreen(
                                 heroCoordsHolder[0] = coords
                                 val atTop = listState.firstVisibleItemIndex == 0 &&
                                     listState.firstVisibleItemScrollOffset == 0
-                                if (homeSettled && atTop) {
+                                if (homeSettled && atTop && pullOffset.value == 0f) {
                                     val center = coords.boundsInRoot().center
                                     if (heroAvatarCenter != center) {
                                         heroAvatarCenter = center
@@ -657,6 +689,7 @@ private fun ClipboardCheckGlyph(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
+    val surfaceContainer = AmriGo.SurfaceContainer
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
@@ -669,7 +702,7 @@ private fun ClipboardCheckGlyph(
             style = Stroke(width = stroke),
         )
         drawRoundRect(
-            color = AmriGo.SurfaceContainer,
+            color = surfaceContainer,
             topLeft = Offset(w * 0.34f, h * 0.04f),
             size = Size(w * 0.32f, h * 0.24f),
             cornerRadius = CornerRadius(w * 0.08f),
@@ -732,6 +765,8 @@ private fun AssignmentIllustration(
     accent: Color,
     modifier: Modifier = Modifier,
 ) {
+    val badgeGround = AmriGo.SurfaceContainer
+    val onAccent = AmriGo.OnPrimary
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
@@ -820,7 +855,7 @@ private fun AssignmentIllustration(
             val clockCenter = Offset(w * 0.74f, h * 0.72f)
             val clockRadius = unit * 0.20f
             drawCircle(
-                color = AmriGo.SurfaceContainer,
+                color = badgeGround,
                 radius = clockRadius + unit * 0.045f,
                 center = clockCenter,
             )
@@ -830,14 +865,14 @@ private fun AssignmentIllustration(
                 center = clockCenter,
             )
             drawLine(
-                color = AmriGo.OnPrimary,
+                color = onAccent,
                 start = clockCenter,
                 end = Offset(clockCenter.x, clockCenter.y - clockRadius * 0.55f),
                 strokeWidth = unit * 0.04f,
                 cap = StrokeCap.Round,
             )
             drawLine(
-                color = AmriGo.OnPrimary,
+                color = onAccent,
                 start = clockCenter,
                 end = Offset(clockCenter.x + clockRadius * 0.42f, clockCenter.y + clockRadius * 0.18f),
                 strokeWidth = unit * 0.04f,
@@ -1208,6 +1243,7 @@ private fun AttendanceRing(
     color: Color,
 ) {
     val fraction = (percentage / 100.0).coerceIn(0.0, 1.0).toFloat()
+    val trackColor = AmriGo.OutlineSubtle
     Box(
         modifier = Modifier.size(96.dp),
         contentAlignment = Alignment.Center,
@@ -1217,7 +1253,7 @@ private fun AttendanceRing(
             val inset = stroke / 2f
             val arcSize = Size(size.width - stroke, size.height - stroke)
             drawArc(
-                color = AmriGo.OutlineSubtle,
+                color = trackColor,
                 startAngle = -90f,
                 sweepAngle = 360f,
                 useCenter = false,

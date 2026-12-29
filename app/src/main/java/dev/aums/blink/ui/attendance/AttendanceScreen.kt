@@ -65,6 +65,7 @@ import dev.aums.blink.data.attendance.AttendanceSemesterOption
 import dev.aums.blink.data.attendance.AttendanceUiState
 import dev.aums.blink.data.attendance.weightedOverallPercentage
 import dev.aums.blink.ui.LocalBlinkTabBarBottomInset
+import dev.aums.blink.ui.ScrollToTopEffect
 import dev.aums.blink.ui.components.AmriGoPullToRefreshBox
 import dev.aums.blink.ui.components.RelativeTime
 import dev.aums.blink.ui.components.SkeletonBlock
@@ -151,7 +152,7 @@ private fun SemesterSelectorBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 12.dp, bottom = 4.dp),
+            .padding(top = 6.dp, bottom = 4.dp),
     ) {
         Text(
             text = "SEMESTER",
@@ -293,12 +294,14 @@ private fun LoadingState(hasSemesterBar: Boolean) {
 @Composable
 private fun ScrollableStateContainer(content: @Composable () -> Unit) {
     val tabBarBottomInset = LocalBlinkTabBarBottomInset.current
+    val scrollState = rememberScrollState()
+    ScrollToTopEffect(scrollState)
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val viewportHeight = maxHeight
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .heightIn(min = viewportHeight)
                 .padding(
                     start = 24.dp,
@@ -322,6 +325,8 @@ private fun ReportContent(
     onRefresh: () -> Unit,
 ) {
     val tabBarBottomInset = LocalBlinkTabBarBottomInset.current
+    val listState = rememberLazyListState()
+    ScrollToTopEffect(listState)
     val topPadding = if (hasSemesterBar) 12.dp else 24.dp
     val overall = report.overallPercentage ?: weightedOverallPercentage(report.courses)
     val scoredCourses = report.courses.filter { course ->
@@ -345,6 +350,7 @@ private fun ReportContent(
     )
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = 24.dp,
@@ -592,6 +598,8 @@ private fun AttendanceRing(
     classesLabel: String?,
 ) {
     val fraction = (percentage / 100.0).coerceIn(0.0, 1.0).toFloat()
+    val trackColor = AmriGo.OutlineSubtle
+    val tickColor = AmriGo.OnSurface
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -606,7 +614,7 @@ private fun AttendanceRing(
             val topLeft = Offset(center.x - radius, center.y - radius)
 
             drawArc(
-                color = AmriGo.OutlineSubtle,
+                color = trackColor,
                 startAngle = -90f,
                 sweepAngle = 360f,
                 useCenter = false,
@@ -627,7 +635,7 @@ private fun AttendanceRing(
             val tickStart = center.x - radius + stroke / 2f
             val tickEnd = center.x - radius - stroke / 2f - 5.dp.toPx()
             drawLine(
-                color = AmriGo.OnSurface,
+                color = tickColor,
                 start = Offset(tickStart, center.y),
                 end = Offset(tickEnd, center.y),
                 strokeWidth = 2.dp.toPx(),

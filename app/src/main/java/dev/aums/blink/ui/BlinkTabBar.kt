@@ -20,9 +20,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -45,6 +47,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -147,6 +151,7 @@ internal fun BlinkTabBar(
     compact: Boolean,
     onSelect: (BlinkTab) -> Unit,
     modifier: Modifier = Modifier,
+    notificationTabs: Set<BlinkTab> = emptySet(),
 ) {
     val navBarBottom = WindowInsets.navigationBars
         .asPaddingValues()
@@ -173,18 +178,22 @@ internal fun BlinkTabBar(
         label = "tabBarShadow",
     )
     val trackShape = RoundedCornerShape(50)
-    val glassStyle = remember {
+    val surfaceRaised = AmriGo.SurfaceRaised
+    val primary = AmriGo.Primary
+    val outline = AmriGo.Outline
+    val outlineSubtle = AmriGo.OutlineSubtle
+    val glassStyle = remember(surfaceRaised) {
         HazeBlurStyle {
             blurRadius(22.dp)
             noiseFactor(0.06f)
             backgroundColor(Color.Transparent)
             colorEffects(
                 listOf(
-                    HazeColorEffect.tint(AmriGo.SurfaceRaised.copy(alpha = 0.72f)),
+                    HazeColorEffect.tint(surfaceRaised.copy(alpha = 0.72f)),
                 ),
             )
             fallbackColorEffect(
-                HazeColorEffect.tint(AmriGo.SurfaceRaised.copy(alpha = 0.92f)),
+                HazeColorEffect.tint(surfaceRaised.copy(alpha = 0.92f)),
             )
         }
     }
@@ -197,11 +206,11 @@ internal fun BlinkTabBar(
             ),
         )
     }
-    val glassBorder = remember {
+    val glassBorder = remember(outline, outlineSubtle) {
         Brush.linearGradient(
             colors = listOf(
-                AmriGo.Outline.copy(alpha = 0.90f),
-                AmriGo.OutlineSubtle.copy(alpha = 0.45f),
+                outline.copy(alpha = 0.90f),
+                outlineSubtle.copy(alpha = 0.45f),
             ),
         )
     }
@@ -300,7 +309,7 @@ internal fun BlinkTabBar(
             val maxLeft = max(-overhang, contentWidth - width + overhang)
             val left = rawLeft.coerceIn(-overhang, maxLeft)
             drawRoundRect(
-                color = AmriGo.Primary.copy(alpha = 0.16f),
+                color = primary.copy(alpha = 0.16f),
                 topLeft = Offset(inset + left, (size.height - height) / 2f),
                 size = Size(width, height),
                 cornerRadius = CornerRadius(height / 2f, height / 2f),
@@ -318,6 +327,7 @@ internal fun BlinkTabBar(
                     tab = tab,
                     selected = tab == selected,
                     compact = compact,
+                    showDot = tab in notificationTabs,
                     onClick = { onSelect(tab) },
                     modifier = Modifier
                         .weight(1f)
@@ -333,6 +343,7 @@ private fun BlinkTabItem(
     tab: BlinkTab,
     selected: Boolean,
     compact: Boolean,
+    showDot: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -387,19 +398,34 @@ private fun BlinkTabItem(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Icon(
-                imageVector = if (selected) tab.selectedIcon else tab.icon,
-                contentDescription = if (selected) null else tab.label,
-                tint = contentColor,
-                modifier = Modifier
-                    .size(iconSize)
-                    .graphicsLayer {
-                        val scale = iconScale * pulse.value
-                        scaleX = scale
-                        scaleY = scale
-                        translationY = (scale - 1f) * -3.dp.toPx()
-                    },
-            )
+            Box(
+                modifier = Modifier.size(iconSize),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (selected) tab.selectedIcon else tab.icon,
+                    contentDescription = if (selected) null else tab.label,
+                    tint = contentColor,
+                    modifier = Modifier
+                        .size(iconSize)
+                        .graphicsLayer {
+                            val scale = iconScale * pulse.value
+                            scaleX = scale
+                            scaleY = scale
+                            translationY = (scale - 1f) * -3.dp.toPx()
+                        },
+                )
+                if (showDot) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 1.dp, y = (-1).dp)
+                            .size(8.dp)
+                            .background(AmriGo.Pending, CircleShape)
+                            .semantics { contentDescription = "New updates" },
+                    )
+                }
+            }
             Text(
                 text = tab.label,
                 style = AmriGoType.Chip.copy(

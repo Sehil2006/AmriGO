@@ -1,5 +1,6 @@
 package dev.aums.blink.data.update
 
+import java.net.URI
 import java.util.Locale
 import org.json.JSONObject
 
@@ -84,8 +85,8 @@ object UpdateReleaseParser {
             val asset = assets.optJSONObject(index) ?: continue
             val name = asset.optString("name")
             if (!name.endsWith(".apk", ignoreCase = true)) continue
-            val url = asset.optString("url").takeIf { it.isNotBlank() }
-                ?: asset.optString("browser_download_url").takeIf { it.isNotBlank() }
+            val url = asset.optString("url").takeIf { isAllowedGitHubUrl(it) }
+                ?: asset.optString("browser_download_url").takeIf { isAllowedGitHubUrl(it) }
                 ?: continue
             apkUrl = url
             apkName = name
@@ -112,4 +113,12 @@ object UpdateReleaseParser {
             apkSha256 = apkSha256,
         )
     }
+    /** Only HTTPS GitHub asset URLs are accepted; never send the update token elsewhere. */
+    private fun isAllowedGitHubUrl(raw: String): Boolean {
+        val parsed = runCatching { URI(raw) }.getOrNull() ?: return false
+        if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+        val host = parsed.host?.lowercase(Locale.US) ?: return false
+        return host == "api.github.com" || host == "github.com"
+    }
+
 }

@@ -133,15 +133,19 @@ object FileKinds {
     }
 }
 
-private fun FileKind.accent(): Color = when (this) {
-    FileKind.IMAGE -> Color(0xFFB9A7E8)
-    FileKind.PDF -> AmriGo.Danger
-    FileKind.WORD -> Color(0xFF8FB8FF)
-    FileKind.SLIDES -> AmriGo.Warning
-    FileKind.SHEET -> Color(0xFFA3D9A5)
-    FileKind.ARCHIVE -> Color(0xFFD9B391)
-    FileKind.TEXT -> AmriGo.Primary
-    FileKind.GENERIC -> AmriGo.OnSurfaceVariant
+@Composable
+private fun FileKind.accent(): Color {
+    val dark = AmriGo.isDark
+    return when (this) {
+        FileKind.IMAGE -> if (dark) Color(0xFFB9A7E8) else Color(0xFF6D4FC4)
+        FileKind.PDF -> AmriGo.Danger
+        FileKind.WORD -> if (dark) Color(0xFF8FB8FF) else Color(0xFF1F5FBF)
+        FileKind.SLIDES -> AmriGo.Warning
+        FileKind.SHEET -> if (dark) Color(0xFFA3D9A5) else Color(0xFF2E7D32)
+        FileKind.ARCHIVE -> if (dark) Color(0xFFD9B391) else Color(0xFF8A5A2B)
+        FileKind.TEXT -> AmriGo.Primary
+        FileKind.GENERIC -> AmriGo.OnSurfaceVariant
+    }
 }
 
 /** Compact format badge (IMG, PDF, DOC, PPT, XLS, ZIP, TXT, FILE) in AmriGO tones. */

@@ -5,11 +5,34 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 abstract class SitesDao {
 
     // --- Sites list ---------------------------------------------------------
+
+    /**
+     * Every cached assignment status for the account. Observed by the Sites
+     * list to keep the Spark "incomplete assignment" dot current as Home or
+     * a course page refreshes the assignment cache.
+     */
+    @Query(
+        "SELECT site_id, status, title, detail_url FROM site_assignments " +
+            "WHERE account_key = :accountKey",
+    )
+    abstract fun observeAssignmentStatuses(accountKey: String): Flow<List<CachedAssignmentStatusRow>>
+
+    /** Course names from the Attendance cache, used under site course codes. */
+    @Query("SELECT code, name FROM attendance_courses WHERE account_key = :accountKey")
+    abstract fun observeAttendanceCourseNames(accountKey: String): Flow<List<CachedCourseNameRow>>
+
+    /** Course names from the Grades cache, used when Attendance has no match. */
+    @Query(
+        "SELECT course_code AS code, course_name AS name FROM grades_entries " +
+            "WHERE account_key = :accountKey",
+    )
+    abstract fun observeGradeCourseNames(accountKey: String): Flow<List<CachedCourseNameRow>>
 
     @Query(
         "SELECT * FROM sites WHERE account_key = :accountKey " +
@@ -169,6 +192,16 @@ abstract class SitesDao {
         detailUrl: String,
     ): List<CachedAssignmentAttachmentEntity>
 
+    @Query(
+        "SELECT * FROM site_assignment_instruction_links " +
+            "WHERE account_key = :accountKey AND detail_url = :detailUrl " +
+            "ORDER BY position ASC",
+    )
+    abstract suspend fun getAssignmentInstructionLinks(
+        accountKey: String,
+        detailUrl: String,
+    ): List<CachedAssignmentInstructionLinkEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun insertAssignmentDetail(detail: CachedAssignmentDetailEntity)
 
@@ -183,18 +216,35 @@ abstract class SitesDao {
         attachments: List<CachedAssignmentAttachmentEntity>,
     )
 
+    @Query(
+        "DELETE FROM site_assignment_instruction_links " +
+            "WHERE account_key = :accountKey AND detail_url = :detailUrl",
+    )
+    abstract suspend fun deleteAssignmentInstructionLinks(accountKey: String, detailUrl: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun insertAssignmentInstructionLinks(
+        links: List<CachedAssignmentInstructionLinkEntity>,
+    )
+
     @Transaction
     open suspend fun replaceAssignmentDetail(
         detail: CachedAssignmentDetailEntity,
         attachments: List<CachedAssignmentAttachmentEntity>,
+        instructionLinks: List<CachedAssignmentInstructionLinkEntity>,
     ) {
         deleteAssignmentAttachments(detail.accountKey, detail.detailUrl)
+        deleteAssignmentInstructionLinks(detail.accountKey, detail.detailUrl)
         insertAssignmentDetail(detail)
         if (attachments.isNotEmpty()) insertAssignmentAttachments(attachments)
+        if (instructionLinks.isNotEmpty()) insertAssignmentInstructionLinks(instructionLinks)
     }
 
     @Query("DELETE FROM site_assignment_attachments")
     abstract suspend fun clearAssignmentAttachments()
+
+    @Query("DELETE FROM site_assignment_instruction_links")
+    abstract suspend fun clearAssignmentInstructionLinks()
 
     @Query("DELETE FROM site_assignment_details")
     abstract suspend fun clearAssignmentDetails()
@@ -204,6 +254,7 @@ abstract class SitesDao {
     @Transaction
     open suspend fun clearAll() {
         clearAssignmentAttachments()
+        clearAssignmentInstructionLinks()
         clearAssignmentDetails()
         clearAssignmentSummaries()
         clearAssignmentsMeta()

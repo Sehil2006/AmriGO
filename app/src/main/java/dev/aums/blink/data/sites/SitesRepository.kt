@@ -1,6 +1,7 @@
 package dev.aums.blink.data.sites
 
 import dev.aums.blink.data.cache.SitesCache
+import kotlinx.coroutines.flow.Flow
 
 sealed interface SitesSyncResult<out T> {
     data class Success<T>(val value: T) : SitesSyncResult<T>
@@ -27,6 +28,13 @@ class SitesRepository(
 ) {
 
     suspend fun cachedTerms(): List<SiteTerm> = cache.getTerms(accountKey)
+
+    /** Sites and exact assignment keys with cached work not yet submitted. */
+    fun observeIncompleteAssignments(): Flow<IncompleteAssignments> =
+        cache.observeIncompleteAssignments(accountKey)
+
+    /** Course-code -> course-name lookup from the Attendance and Grades caches. */
+    fun observeCourseNames(): Flow<Map<String, String>> = cache.observeCourseNames(accountKey)
 
     suspend fun syncTerms(): SitesSyncResult<List<SiteTerm>> {
         val result = runPortalCall { api.fetchSites() }

@@ -37,5 +37,7 @@ data class GradesUiState(
     val semesterId: String? = null,
     val report: GradesReport? = null,
     val isLoading: Boolean = false,
+    /** True only for user-initiated refreshes; automatic section/semester loads stay false. */
+    val isRefreshing: Boolean = false,
     val error: GradesError? = null,
 )

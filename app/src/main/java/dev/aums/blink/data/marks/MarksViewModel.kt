@@ -79,23 +79,32 @@ class MarksViewModel(
                     report = cached,
                     error = null,
                     isSyncing = true,
-                    isRefreshing = true,
+                    isRefreshing = false,
                 )
             }
             fetchReport(semesterId, options)
         }
     }
 
-    fun refresh() {
-        if (_state.value.section == MarksSection.GRADES) {
-            val semesterId = _state.value.selectedSemesterId ?: return
-            loadGrades(semesterId)
+    /** User-initiated refresh (pull-to-refresh or retry on the Marks/Grades screen). */
+    fun refresh() = refresh(userInitiated = true)
+
+    /** Background refresh from Home pull-to-refresh or Settings > Clear cache. */
+    fun refreshSilently() = refresh(userInitiated = false)
+
+    private fun refresh(userInitiated: Boolean) {
+        val current = _state.value
+        if (current.section == MarksSection.GRADES) {
+            val semesterId = current.selectedSemesterId ?: return
+            loadGrades(semesterId, userInitiated = userInitiated)
             return
         }
         syncJob?.cancel()
 
         syncJob = viewModelScope.launch {
-            _state.update { it.copy(isSyncing = true, isRefreshing = true, error = null) }
+            _state.update {
+                it.copy(isSyncing = true, isRefreshing = userInitiated, error = null)
+            }
             syncAll(probeKnownEmpty = true)
         }
     }
@@ -104,17 +113,17 @@ class MarksViewModel(
     fun onCacheCleared() {
         gradesJob?.cancel()
         _state.update { it.copy(grades = GradesUiState()) }
-        refresh()
+        refreshSilently()
     }
 
     private fun ensureGradesLoaded(semesterId: String) {
         val grades = _state.value.grades
         val alreadyLoaded = grades.semesterId == semesterId &&
             (grades.report != null || grades.error != null || grades.isLoading)
-        if (!alreadyLoaded) loadGrades(semesterId)
+        if (!alreadyLoaded) loadGrades(semesterId, userInitiated = false)
     }
 
-    private fun loadGrades(semesterId: String) {
+    private fun loadGrades(semesterId: String, userInitiated: Boolean) {
         gradesJob?.cancel()
         gradesJob = viewModelScope.launch {
             if (_state.value.selectedSemesterId != semesterId) return@launch
@@ -132,6 +141,7 @@ class MarksViewModel(
                             semesterId = semesterId,
                             report = cached,
                             isLoading = true,
+                            isRefreshing = userInitiated,
                             error = null,
                         ),
                     )
@@ -151,6 +161,7 @@ class MarksViewModel(
                                     report = result.value,
                                     error = null,
                                     isLoading = false,
+                                    isRefreshing = false,
                                 ),
                             )
                         } else {
@@ -166,6 +177,7 @@ class MarksViewModel(
                                 grades = state.grades.copy(
                                     error = result.error,
                                     isLoading = false,
+                                    isRefreshing = false,
                                 ),
                             )
                         } else {
@@ -184,6 +196,7 @@ class MarksViewModel(
                             grades = state.grades.copy(
                                 error = GradesError.UNKNOWN,
                                 isLoading = false,
+                                isRefreshing = false,
                             ),
                         )
                     } else {

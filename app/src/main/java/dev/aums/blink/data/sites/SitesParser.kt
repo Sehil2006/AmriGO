@@ -1,5 +1,6 @@
 package dev.aums.blink.data.sites
 
+import dev.aums.blink.data.auth.PortalEndpoints
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
@@ -248,8 +249,8 @@ object SitesParser {
 
         val form = parseSubmissionForm(document, baseUrl)
         val submissionAttachments = parseSubmissionAttachments(document, baseUrl)
-        val instructions = sectionText(body, "Instructions")
-            .ifBlank { sectionText(body, "Assignment Text") }
+        val instructionSection = instructionSection(body, baseUrl)
+        val instructions = instructionSection.text
         val additionalResources = attachmentsAfterHeading(body, baseUrl, "Additional resources for assignment")
         val errors = parseActionErrors(document)
 
@@ -264,6 +265,7 @@ object SitesParser {
             acceptResubmissionUntil = summaryValue(summary, "Accept Resubmission Until"),
             gradeScale = summaryValue(summary, "Grade Scale"),
             instructions = instructions,
+            instructionLinks = instructionSection.links,
             additionalResources = additionalResources,
             submissionAttachments = submissionAttachments,
             submissionText = form?.textareaValue.orEmpty(),
@@ -370,19 +372,86 @@ object SitesParser {
             ?.takeIf { it.isNotBlank() }
     }
 
-    private fun sectionText(body: Element, headingText: String): String {
+    private data class InstructionSection(
+        val text: String,
+        val links: List<InstructionLink>,
+    )
+
+    /** Reads the instructions block, preferring "Instructions" over "Assignment Text". */
+    private fun instructionSection(body: Element, baseUrl: String): InstructionSection {
+        val instructions = sectionContent(body, "Instructions", baseUrl)
+        if (instructions.text.isNotBlank() || instructions.links.isNotEmpty()) return instructions
+        return sectionContent(body, "Assignment Text", baseUrl)
+    }
+
+    private fun sectionContent(
+        body: Element,
+        headingText: String,
+        baseUrl: String,
+    ): InstructionSection {
         val heading = body.select("h4, h3").firstOrNull { element ->
             normalize(element.text()).equals(headingText, ignoreCase = true)
-        } ?: return ""
+        } ?: return InstructionSection("", emptyList())
         val parts = mutableListOf<String>()
+        val links = mutableListOf<InstructionLink>()
         var sibling = heading.nextElementSibling()
         while (sibling != null) {
             if (sibling.tagName() in setOf("h3", "h4", "form", "hr")) break
             val text = normalizeBlock(sibling)
-            if (text.isNotBlank()) parts += text
+            if (text.isNotBlank()) {
+                parts += text
+                links += instructionLinks(sibling, baseUrl)
+            }
             sibling = sibling.nextElementSibling()
         }
-        return parts.joinToString("\n\n").trim()
+        return InstructionSection(
+            text = parts.joinToString("\n\n").trim(),
+            links = links,
+        )
+    }
+
+    /**
+     * Real anchors inside an instruction block. The visible label is kept as-is
+     * and the href is resolved against the page URL. Only http(s) links with a
+     * dotted host are kept; portal-host http links are upgraded to https.
+     */
+    private fun instructionLinks(root: Element, baseUrl: String): List<InstructionLink> {
+        val links = mutableListOf<InstructionLink>()
+        for (anchor in root.select("a[href]")) {
+            val label = normalize(anchor.text())
+            if (label.isBlank()) continue
+            val url = resolveInstructionLink(anchor, baseUrl) ?: continue
+            links += InstructionLink(text = label, url = url)
+        }
+        return links
+    }
+
+    private fun resolveInstructionLink(anchor: Element, baseUrl: String): String? {
+        val href = anchor.attr("href").trim()
+        if (href.isBlank() ||
+            href.startsWith("#") ||
+            href.startsWith("javascript:", ignoreCase = true)
+        ) {
+            return null
+        }
+        val candidate = if (href.startsWith("www.", ignoreCase = true)) "https://$href" else href
+        val resolved = baseUrl.toHttpUrlOrNull()
+            ?.resolve(candidate)
+            ?.toString()
+            ?: anchor.absUrl("href").ifBlank { candidate }
+        val parsed = resolved.toHttpUrlOrNull() ?: return null
+        if (parsed.host.isBlank() || !parsed.host.contains('.')) return null
+        if (parsed.scheme != "https" && parsed.scheme != "http") return null
+        val portalHost = PortalEndpoints.BASE_URL.toHttpUrlOrNull()?.host
+        val normalized = if (!parsed.isHttps &&
+            portalHost != null &&
+            parsed.host.equals(portalHost, ignoreCase = true)
+        ) {
+            parsed.newBuilder().scheme("https").build()
+        } else {
+            parsed
+        }
+        return normalized.toString()
     }
 
     private fun attachmentsAfterHeading(

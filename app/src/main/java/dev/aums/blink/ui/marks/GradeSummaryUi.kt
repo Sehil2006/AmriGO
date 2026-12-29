@@ -4,9 +4,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,6 +37,12 @@ internal fun courseCountLabel(count: Int): String = if (count == 1) "Course" els
 
 internal fun creditCountLabel(count: Int): String = if (count == 1) "Credit" else "Credits"
 
+internal fun semesterCreditsLine(meta: SgpaMeta): String {
+    val courses = if (meta.courses == 1) "1 course" else "${meta.courses} courses"
+    val credits = if (meta.credits == 1) "1 credit" else "${meta.credits} credits"
+    return "$courses · $credits"
+}
+
 @Composable
 internal fun GradeTagPill(
     tag: String,
@@ -55,27 +61,31 @@ internal fun GradeTagPill(
         Text(
             text = tag.lowercase(),
             style = AmriGoType.Caption.copy(
-                fontSize = if (compact) 8.sp else 10.sp,
-                lineHeight = if (compact) 11.sp else 14.sp,
+                fontSize = if (compact) 9.sp else 10.sp,
+                lineHeight = if (compact) 12.sp else 14.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.2.sp,
             ),
             color = color,
             maxLines = 1,
             modifier = Modifier.padding(
-                horizontal = if (compact) 4.dp else 7.dp,
-                vertical = 1.dp,
+                horizontal = if (compact) 6.dp else 7.dp,
+                vertical = if (compact) 2.dp else 1.dp,
             ),
         )
     }
 }
 
 /**
- * Compact summary tile shared by the Grades row and Course credits preview:
- * one row with label + state pill and right-aligned value (+ chevron when the
- * tile opens the credits editor), then a single metadata line (Courses and
- * Credits for SGPA, or the publication caption for CGPA). No divider and no
- * duplicate label.
+ * Summary tile shared by the Grades row and the Course credits preview.
+ *
+ * Full-width mode keeps one row with label + state pill and a right-aligned
+ * value (+ chevron when the tile opens the credits editor), then a metadata
+ * line (Courses and Credits for SGPA, or the publication caption for CGPA).
+ *
+ * Compact mode keeps CGPA and SGPA side by side even on phones: label and
+ * state pill share the first line, with the large value and metadata stacked
+ * below so nothing is squeezed into a single half-width row.
  */
 @Composable
 internal fun GradeSummaryCard(
@@ -91,78 +101,165 @@ internal fun GradeSummaryCard(
     onClick: (() -> Unit)? = null,
 ) {
     val content: @Composable () -> Unit = {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    horizontal = if (compact) 8.dp else 18.dp,
-                    vertical = if (compact) 12.dp else 16.dp,
-                ),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 8.dp),
+        if (compact) {
+            // Paired CGPA / SGPA tiles are narrow, so stack label, value and
+            // details instead of squeezing them onto one line.
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 86.dp)
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
             ) {
                 Row(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    // Label and state pill share the first line; the label
+                    // ellipsizes before the pill can be pushed past the tile
+                    // edge on a narrow half-width tile or at a larger font
+                    // scale.
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            style = AmriGoType.Display.copy(
+                                fontSize = 20.sp,
+                                lineHeight = 24.sp,
+                            ),
+                            color = AmriGo.OnSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (tag != null) {
+                            GradeTagPill(tag = tag, compact = true)
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = label,
+                        text = value,
                         style = AmriGoType.Display.copy(
-                            fontSize = if (compact) 18.sp else 24.sp,
-                            lineHeight = if (compact) 22.sp else 28.sp,
+                            fontSize = 30.sp,
+                            lineHeight = 34.sp,
+                        ),
+                        color = AmriGo.OnSurface,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (showChevron) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = AmriGo.OnSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                when {
+                    meta != null -> CompactSgpaMetaColumn(meta = meta)
+                    caption != null -> Text(
+                        text = caption,
+                        style = AmriGoType.Caption.copy(
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                        ),
+                        color = AmriGo.OnSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!prompt.isNullOrBlank()) {
+                    Text(
+                        text = prompt,
+                        style = AmriGoType.Caption.copy(
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                        ),
+                        color = AmriGo.Warning,
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            style = AmriGoType.Display.copy(
+                                fontSize = 24.sp,
+                                lineHeight = 28.sp,
+                            ),
+                            color = AmriGo.OnSurface,
+                            maxLines = 1,
+                        )
+                        if (tag != null) {
+                            GradeTagPill(tag = tag, compact = false)
+                        }
+                    }
+                    Text(
+                        text = value,
+                        style = AmriGoType.Display.copy(
+                            fontSize = 34.sp,
+                            lineHeight = 38.sp,
                         ),
                         color = AmriGo.OnSurface,
                         maxLines = 1,
                     )
-                    if (tag != null) {
-                        GradeTagPill(tag = tag, compact = compact)
+                    if (showChevron) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = AmriGo.OnSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
-                Text(
-                    text = value,
-                    style = AmriGoType.Display.copy(
-                        fontSize = if (compact) 22.sp else 34.sp,
-                        lineHeight = if (compact) 26.sp else 38.sp,
-                    ),
-                    color = AmriGo.OnSurface,
-                    maxLines = 1,
-                )
-                if (showChevron) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = AmriGo.OnSurfaceVariant,
-                        modifier = Modifier.size(if (compact) 16.dp else 20.dp),
+                when {
+                    meta != null -> SgpaMetaRow(meta = meta, compact = false)
+                    caption != null -> Text(
+                        text = caption,
+                        style = AmriGoType.Caption.copy(
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                        ),
+                        color = AmriGo.OnSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-            when {
-                meta != null -> SgpaMetaRow(meta = meta, compact = compact)
-                caption != null -> Text(
-                    text = caption,
-                    style = AmriGoType.Caption.copy(
-                        fontSize = if (compact) 10.sp else 12.sp,
-                        lineHeight = if (compact) 13.sp else 16.sp,
-                    ),
-                    color = AmriGo.OnSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (!prompt.isNullOrBlank()) {
-                Text(
-                    text = prompt,
-                    style = AmriGoType.Caption.copy(
-                        fontSize = if (compact) 10.sp else 12.sp,
-                        lineHeight = if (compact) 13.sp else 16.sp,
-                    ),
-                    color = AmriGo.Warning,
-                )
+                if (!prompt.isNullOrBlank()) {
+                    Text(
+                        text = prompt,
+                        style = AmriGoType.Caption.copy(
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                        ),
+                        color = AmriGo.Warning,
+                    )
+                }
             }
         }
     }
@@ -188,6 +285,30 @@ internal fun GradeSummaryCard(
         ) {
             content()
         }
+    }
+}
+
+@Composable
+private fun CompactSgpaMetaColumn(
+    meta: SgpaMeta,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        SgpaMetaItem(
+            icon = AppIcons.OpenBook,
+            count = meta.courses,
+            label = courseCountLabel(meta.courses),
+            compact = true,
+        )
+        SgpaMetaItem(
+            icon = AppIcons.Layers,
+            count = meta.credits,
+            label = creditCountLabel(meta.credits),
+            compact = true,
+        )
     }
 }
 
@@ -228,19 +349,19 @@ private fun SgpaMetaItem(
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = AmriGo.OnSurfaceVariant,
-            modifier = Modifier.size(if (compact) 12.dp else 18.dp),
+            modifier = Modifier.size(if (compact) 14.dp else 18.dp),
         )
         Text(
             text = count.toString(),
             style = AmriGoType.Title.copy(
-                fontSize = if (compact) 12.sp else 17.sp,
-                lineHeight = if (compact) 15.sp else 21.sp,
+                fontSize = if (compact) 13.sp else 17.sp,
+                lineHeight = if (compact) 17.sp else 21.sp,
             ),
             color = AmriGo.OnSurface,
             maxLines = 1,
@@ -248,8 +369,8 @@ private fun SgpaMetaItem(
         Text(
             text = label,
             style = AmriGoType.BodySmall.copy(
-                fontSize = if (compact) 10.sp else 13.sp,
-                lineHeight = if (compact) 13.sp else 18.sp,
+                fontSize = if (compact) 12.sp else 13.sp,
+                lineHeight = if (compact) 16.sp else 18.sp,
             ),
             color = AmriGo.OnSurfaceVariant,
             maxLines = 1,

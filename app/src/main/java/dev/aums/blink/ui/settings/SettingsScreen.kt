@@ -57,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -143,6 +144,7 @@ fun SettingsScreen(
             Image(
                 painter = painterResource(R.drawable.amrigo_emblem),
                 contentDescription = null,
+                colorFilter = ColorFilter.tint(AmriGo.EmblemTint),
                 modifier = Modifier.size(28.dp),
             )
             Text(

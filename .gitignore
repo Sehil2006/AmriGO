@@ -28,3 +28,6 @@ icon.png
 
 # Obsidian vault settings (local)
 .obsidian/
+
+# Local agent tooling
+.perch/

@@ -25,6 +25,7 @@ import {
   cx,
 } from '../components/ui'
 import { cachePaths, downloadFileUrl, readCachedResponse } from '../lib/api'
+import { extractCourseCode, orderSiteTerms, siteTermLabels } from '../lib/format'
 
 const MAX_ATTACHMENTS = 5
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -117,10 +118,11 @@ function SitesListView({
   selectedTerm,
   setSelectedTerm,
   onOpenSite,
-  fetchSiteTools,
-  addToast,
+  termLabels,
 }) {
-  const term = terms.find((t) => t.title === selectedTerm) || terms[0] || null
+  const ordered = useMemo(() => orderSiteTerms(terms), [terms])
+  const term = ordered.find((t) => t.title === selectedTerm) || ordered[0] || null
+  const labelFor = (title) => termLabels?.[title] || title
 
   return (
     <div className="mx-auto w-full max-w-[860px]">
@@ -133,7 +135,7 @@ function SitesListView({
       <div className="mt-6">
         <p className="eyebrow mb-2 text-ink-variant">SEMESTER</p>
         <div className="no-scrollbar -mx-1 flex gap-2 overflow-x-auto px-1 pb-1" role="tablist" aria-label="Select site semester">
-          {terms.map((t) => {
+          {ordered.map((t) => {
             const selected = t.title === (term?.title || '')
             return (
               <button
@@ -149,7 +151,7 @@ function SitesListView({
                     : 'border-line bg-panel text-ink-variant hover:border-accent/40 hover:text-ink',
                 )}
               >
-                {t.title}
+                {labelFor(t.title)}
               </button>
             )
           })}
@@ -159,7 +161,7 @@ function SitesListView({
       {term ? (
         <>
           <div className="mt-6 flex items-end justify-between gap-3 border-b border-line-subtle pb-2.5">
-            <h2 className="min-w-0 text-[15px] font-bold text-ink">{term.title}</h2>
+            <h2 className="min-w-0 text-[15px] font-bold text-ink">{labelFor(term.title)}</h2>
             <span className="shrink-0 text-[11.5px] text-ink-variant">
               {term.sites.length === 1 ? '1 site' : `${term.sites.length} sites`}
             </span>
@@ -185,8 +187,11 @@ function SitesListView({
                   <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] border border-line-subtle bg-surface text-accent">
                     <FolderIcon size={19} />
                   </span>
-                  <span className="min-w-0 flex-1 font-display text-[15px] font-bold leading-snug tracking-[-0.01em] text-ink">
-                    {site.title}
+                  <span
+                    className="min-w-0 flex-1 truncate font-display text-[15px] font-bold leading-snug tracking-[-0.01em] text-ink"
+                    title={site.title}
+                  >
+                    {extractCourseCode(site)}
                   </span>
                   <ChevronRightIcon size={19} className="shrink-0 text-ink-variant" />
                 </button>
@@ -944,6 +949,9 @@ export default function SitesScreen({
   intent,
   addToast,
   downloadFileUrl,
+  profile,
+  username,
+  semesterLabel,
 }) {
   const [selectedTerm, setSelectedTerm] = useState('')
   const [siteId, setSiteId] = useState(null)
@@ -953,7 +961,7 @@ export default function SitesScreen({
   const [siteMode, setSiteMode] = useState('resources')
 
   const initialTermsCache = useMemo(() => readCachedResponse(cachePaths.sitesTerms()), [])
-  const initialTerms = initialTermsCache?.data?.terms || []
+  const initialTerms = useMemo(() => orderSiteTerms(initialTermsCache?.data?.terms || []), [initialTermsCache])
 
   const [terms, setTerms] = useState(initialTerms)
   const [sitesLoading, setSitesLoading] = useState(initialTerms.length === 0)
@@ -969,7 +977,7 @@ export default function SitesScreen({
     const cached = readCachedResponse(cachePaths.sitesTerms())
     if (cached?.data?.terms?.length && !force) {
       setTerms(cached.data.terms)
-      setSelectedTerm((prev) => prev || cached.data.terms[0]?.title || '')
+      setSelectedTerm((prev) => (prev && cached.data.terms.some((t) => t.title === prev) ? prev : orderSiteTerms(cached.data.terms)[0]?.title || ''))
       setSitesLoading(false)
       setSitesTermsError(null)
     } else if (!cached?.data?.terms?.length) {
@@ -982,7 +990,7 @@ export default function SitesScreen({
         setTerms(res.data.terms)
         setSitesTermsError(null)
         setStaleWarning(null)
-        setSelectedTerm((prev) => prev || res.data.terms[0]?.title || '')
+        setSelectedTerm((prev) => (prev && res.data.terms.some((t) => t.title === prev) ? prev : orderSiteTerms(res.data.terms)[0]?.title || ''))
       }
     } catch (err) {
       if (cached?.data?.terms?.length) {
@@ -1081,6 +1089,14 @@ export default function SitesScreen({
     if (siteData?.site) setResourcePath('')
   }
 
+  const termLabels = useMemo(
+    () => siteTermLabels(terms, {
+      currentSemesterLabel: semesterLabel,
+      rollNumber: profile?.rollNumber || username,
+      programBranch: profile?.programBranch,
+    }),
+    [terms, semesterLabel, profile?.rollNumber, profile?.programBranch, username]
+  )
   const site = siteData?.site || null
   const resources = siteData?.resources || []
   const siteAssignments = siteData?.assignments || []
@@ -1126,7 +1142,7 @@ export default function SitesScreen({
             <h1 className="mt-1 break-words font-display text-[26px] font-bold leading-[1.1] tracking-[-0.03em] text-ink sm:text-[30px]">
               {site.title}
             </h1>
-            <p className="mt-1.5 text-[11.5px] text-ink-variant">{site.termTitle}</p>
+            <p className="mt-1.5 text-[11.5px] text-ink-variant">{termLabels[site.termTitle] || site.termTitle}</p>
           </header>
 
           <div className="sticky top-[58px] z-20 -mx-5 mt-5 bg-surface/95 px-5 py-2 backdrop-blur-sm sm:-mx-8 sm:px-8">
@@ -1207,8 +1223,7 @@ export default function SitesScreen({
           selectedTerm={selectedTerm}
           setSelectedTerm={setSelectedTerm}
           onOpenSite={openSite}
-          fetchSiteTools={fetchSiteTools}
-          addToast={addToast}
+          termLabels={termLabels}
         /></>
       )}
 

@@ -32,6 +32,9 @@ import {
   roundPercentage,
   severityFor,
   sortCoursesByRisk,
+  orderSiteTerms,
+  parseSemesterNumber,
+  siteTermLabels,
   weightedOverallPercentage,
 } from '../lib/format'
 import { weightedSgpa } from '../lib/credits'
@@ -43,10 +46,11 @@ const SEVERITY = {
   DANGER: { color: '#F28B82', label: 'At risk', message: "You're below the 75% mark. Attend upcoming classes to recover.", Icon: WarningIcon },
 }
 
-function Hero({ profile, semesterLabel, now }) {
+function Hero({ profile, semesterLabel, availableSemesters = [], selectedSemesterId, onSelectSemester, now }) {
   const name = profile?.name || 'Student'
   const branch = formatBranch(profile?.programBranch)
   const greeting = greetingFor(now)
+  const showSwitcher = availableSemesters.length > 1
   return (
     <section aria-label="Student summary">
       <p className="text-[13px] text-ink-variant">{greeting}</p>
@@ -60,7 +64,26 @@ function Hero({ profile, semesterLabel, now }) {
       ) : null}
       <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
         {branch ? <span className="text-[13px] text-ink-variant">{branch}</span> : null}
-        {semesterLabel ? (
+        {showSwitcher ? (
+          <div className="relative inline-flex items-center">
+            <select
+              aria-label="Select semester"
+              value={selectedSemesterId || ''}
+              onChange={(e) => onSelectSemester?.(e.target.value)}
+              className="appearance-none rounded-full border border-accent/35 bg-accent/15 py-1 pl-3 pr-7 text-[11.5px] font-bold leading-none text-accent transition hover:border-accent/60 focus:border-accent focus:outline-none"
+            >
+              {availableSemesters.map((s) => (
+                <option key={s.id} value={s.id} className="bg-panel text-ink">
+                  {s.label}
+                </option>
+              ))}
+            </select>
+            <ChevronRightIcon
+              size={12}
+              className="pointer-events-none absolute right-2 rotate-90 text-accent"
+            />
+          </div>
+        ) : semesterLabel ? (
           <span className="rounded-full border border-accent/30 bg-accent/15 px-2.5 py-1 text-[11.5px] font-bold leading-none text-accent">
             {semesterLabel}
           </span>
@@ -187,8 +210,8 @@ function OpenAssignmentsTile({ pending, onClick }) {
 
 function OverviewGrid({ overview, attendance, onOpenAttendance, onOpenSites }) {
   const attendedValue =
-    overview?.attendedClasses != null && overview?.heldClasses != null
-      ? `${formatClassCount(overview.attendedClasses)}/${formatClassCount(overview.heldClasses)}`
+    attendance?.attendedClasses != null && attendance?.heldClasses != null
+      ? `${formatClassCount(attendance.attendedClasses)}/${formatClassCount(attendance.heldClasses)}`
       : '—'
   const attendedCaption = attendance?.absentClasses != null ? `${formatClassCount(attendance.absentClasses)} absent` : null
   const pending = overview?.pendingAssignments ?? 0
@@ -439,24 +462,83 @@ export default function HomeScreen({
   onSemesterLoaded,
 }) {
   const [now, setNow] = useState(Date.now())
+  /** Compute active semesters (only ones the student has actually reached/has data for), sorted oldest->newest. */
+  const resolveActiveSemesters = useCallback((aSems, sTerms, prof, extraNums = []) => {
+    if (!aSems.length) return { active: [], latest: null }
+    const nums = new Set(extraNums)
+    const tLabels = siteTermLabels(sTerms, {
+      rollNumber: prof?.rollNumber,
+      programBranch: prof?.programBranch,
+    })
+    for (const term of sTerms) {
+      const n = parseSemesterNumber(tLabels[term.title])
+      if (n != null) nums.add(n)
+    }
+    // Fall back to cached attendance/marks semester numbers if Sites hasn't returned yet.
+    if (nums.size === 0) {
+      for (const s of aSems) {
+        const cached = readCachedResponse(cachePaths.attendanceReport(s.id, s.label))?.data
+        if (cached?.courses?.length > 0) {
+          const n = parseSemesterNumber(s.label)
+          if (n != null) nums.add(n)
+        }
+      }
+    }
+    let active = nums.size > 0
+      ? aSems.filter((s) => nums.has(parseSemesterNumber(s.label)))
+      : aSems.slice(0, 1)
+    if (active.length === 0) active = aSems.slice(0, 1)
+    // Sort chronologically (Semester 1, Semester 2, ...) so latest is last.
+    active = [...active].sort(
+      (a, b) => (parseSemesterNumber(a.label) ?? 99) - (parseSemesterNumber(b.label) ?? 99)
+    )
+    return { active, latest: active[active.length - 1] || null }
+  }, [])
+
   const initialHome = useMemo(() => {
     const aSemData = readCachedResponse(cachePaths.attendanceSemesters())?.data
     const aSems = aSemData?.semesters || []
-    const aSel = aSemData?.selectedId || aSems[0]?.id || null
-    const aLbl = aSems.find((s) => s.id === aSel)?.label || 'Semester 1'
-    const aRep = aSel ? readCachedResponse(cachePaths.attendanceReport(aSel, aLbl))?.data || null : null
-    const gRep = aSel ? readCachedResponse(cachePaths.gradesReport(aSel, aLbl))?.data || null : null
+    const sTerms = orderSiteTerms(readCachedResponse(cachePaths.sitesTerms())?.data?.terms || [])
+    const cachedProf = aSems.reduce((acc, s) => {
+      if (acc) return acc
+      return readCachedResponse(cachePaths.attendanceReport(s.id, s.label))?.data?.profile || null
+    }, null)
+
+    // Pick latest active semester from Sites terms (e.g. Semester 2 when Even 2026-27 exists).
+    const tLabels = siteTermLabels(sTerms, {
+      rollNumber: cachedProf?.rollNumber,
+      programBranch: cachedProf?.programBranch,
+    })
+    const activeNums = new Set()
+    for (const term of sTerms) {
+      const n = parseSemesterNumber(tLabels[term.title])
+      if (n != null) activeNums.add(n)
+    }
+    let active = activeNums.size > 0
+      ? aSems.filter((s) => activeNums.has(parseSemesterNumber(s.label)))
+      : []
+    if (active.length === 0) {
+      active = aSems.filter((s) => readCachedResponse(cachePaths.attendanceReport(s.id, s.label))?.data?.courses?.length > 0)
+    }
+    if (active.length === 0 && aSems.length > 0) active = [aSems[0]]
+    active.sort((a, b) => (parseSemesterNumber(a.label) ?? 99) - (parseSemesterNumber(b.label) ?? 99))
+
+    const latest = active[active.length - 1] || null
+    const selId = latest?.id || aSemData?.selectedId || aSems[0]?.id || null
+    const selLbl = latest?.label || aSems.find((s) => s.id === selId)?.label || ''
+    const aRep = selId ? readCachedResponse(cachePaths.attendanceReport(selId, selLbl))?.data || null : null
+    const gRep = selId ? readCachedResponse(cachePaths.gradesReport(selId, selLbl))?.data || null : null
 
     const mSemData = readCachedResponse(cachePaths.marksSemesters())?.data
     const mSems = mSemData?.semesters || []
-    const mSel = mSemData?.selectedId || mSems[0]?.id || null
-    const mLbl = mSems.find((s) => s.id === mSel)?.label || aLbl
-    const mRep = mSel ? readCachedResponse(cachePaths.marksReport(mSel, mLbl))?.data || null : null
+    const mMatch = mSems.find((s) => parseSemesterNumber(s.label) === parseSemesterNumber(selLbl)) || mSems[0] || null
+    const mRep = mMatch ? readCachedResponse(cachePaths.marksReport(mMatch.id, mMatch.label))?.data || null : null
 
-    const sTerms = readCachedResponse(cachePaths.sitesTerms())?.data?.terms || []
     return {
-      profile: aRep?.profile || null,
-      semesterLabel: aLbl,
+      profile: aRep?.profile || cachedProf || null,
+      semesterId: selId,
+      semesterLabel: selLbl,
+      availableSemesters: active,
       attendanceReport: aRep,
       marksReport: mRep,
       gradesReport: gRep,
@@ -468,7 +550,9 @@ export default function HomeScreen({
   }, [])
 
   const [profile, setProfile] = useState(initialHome.profile)
+  const [selectedSemesterId, setSelectedSemesterId] = useState(initialHome.semesterId)
   const [semesterLabel, setSemesterLabel] = useState(initialHome.semesterLabel)
+  const [availableSemesters, setAvailableSemesters] = useState(initialHome.availableSemesters)
   const [attendanceReport, setAttendanceReport] = useState(initialHome.attendanceReport)
   const [marksReport, setMarksReport] = useState(initialHome.marksReport)
   const [gradesReport, setGradesReport] = useState(initialHome.gradesReport)
@@ -476,22 +560,79 @@ export default function HomeScreen({
   const [marksSemesters, setMarksSemesters] = useState(initialHome.marksSemesters)
   const [sitesTerms, setSitesTerms] = useState(initialHome.sitesTerms)
   const [loading, setLoading] = useState(!initialHome.hasData)
+  const [switchingSem, setSwitchingSem] = useState(false)
   const [staleWarning, setStaleWarning] = useState(null)
   const [error, setError] = useState(null)
   const [seen, setSeen] = useState({})
+  const userPickedSemester = useRef(false)
 
   // Keep App shell synced with synchronously hydrated profile & semester.
   useEffect(() => {
     if (initialHome.profile) onProfileLoaded?.(initialHome.profile)
-    if (initialHome.semesterLabel && initialHome.attendanceSemesters.length) {
-      onSemesterLoaded?.(initialHome.semesterLabel)
-    }
+    if (initialHome.semesterLabel) onSemesterLoaded?.(initialHome.semesterLabel)
   }, [])
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30000)
     return () => clearInterval(timer)
   }, [])
+
+  const loadReportsForSemester = useCallback(async (attSem, allMarksSems, { force = false, isSwitch = false } = {}) => {
+    if (!attSem) return
+    const targetNum = parseSemesterNumber(attSem.label)
+    const marksSem = allMarksSems.find((s) => parseSemesterNumber(s.label) === targetNum) || null
+
+    if (isSwitch) {
+      const aCache = readCachedResponse(cachePaths.attendanceReport(attSem.id, attSem.label))?.data || null
+      const gCache = readCachedResponse(cachePaths.gradesReport(attSem.id, attSem.label))?.data || null
+      const mCache = marksSem ? readCachedResponse(cachePaths.marksReport(marksSem.id, marksSem.label))?.data || null : null
+      if (aCache || gCache || mCache) {
+        setAttendanceReport(aCache)
+        setGradesReport(gCache)
+        setMarksReport(mCache)
+      } else {
+        setSwitchingSem(true)
+      }
+    }
+
+    const opts = force ? { force: true } : {}
+    const [aRepSettled, mRepSettled, gRepSettled] = await Promise.allSettled([
+      fetchAttendanceReport(attSem.id, attSem.label, opts),
+      marksSem ? fetchMarksReport(marksSem.id, marksSem.label, opts) : Promise.resolve(null),
+      fetchGradesReport(attSem.id, attSem.label, opts),
+    ])
+
+    let gotProfile = false
+    let anyReport = false
+    if (aRepSettled.status === 'fulfilled' && aRepSettled.value?.ok && aRepSettled.value.data) {
+      setAttendanceReport(aRepSettled.value.data)
+      if (aRepSettled.value.data.profile) {
+        setProfile(aRepSettled.value.data.profile)
+        onProfileLoaded?.(aRepSettled.value.data.profile)
+        gotProfile = true
+      }
+      anyReport = true
+    } else if (isSwitch) {
+      setAttendanceReport(null)
+    }
+
+    if (mRepSettled.status === 'fulfilled' && mRepSettled.value?.ok && mRepSettled.value.data) {
+      setMarksReport(mRepSettled.value.data)
+      anyReport = true
+    } else {
+      setMarksReport(null)
+    }
+
+    if (gRepSettled.status === 'fulfilled' && gRepSettled.value?.ok && gRepSettled.value.data) {
+      setGradesReport(gRepSettled.value.data)
+      anyReport = true
+    } else {
+      setGradesReport(null)
+    }
+
+    setSwitchingSem(false)
+    return { gotProfile, anyReport, firstErr: aRepSettled.status === 'rejected' ? aRepSettled.reason : null }
+  }, [fetchAttendanceReport, fetchMarksReport, fetchGradesReport, onProfileLoaded])
 
   const loadData = useCallback(async (force = false) => {
     if (force) setLoading(true)
@@ -500,76 +641,84 @@ export default function HomeScreen({
     let anySuccess = false
     let firstError = null
     try {
-      // Phase 1: fetch all semester/term lists in parallel (3x faster than sequential).
+      const opts = force ? { force: true } : {}
       const [aSemSettled, mSemSettled, sTermsSettled] = await Promise.allSettled([
-        fetchAttendanceSemesters(),
-        fetchMarksSemesters(),
-        fetchSitesTerms(),
+        fetchAttendanceSemesters(opts),
+        fetchMarksSemesters(opts),
+        fetchSitesTerms(opts),
       ])
 
-      let attSelected = null
-      let attLabel = 'Semester 1'
-      if (aSemSettled.status === 'fulfilled' && aSemSettled.value.ok && aSemSettled.value.data.semesters) {
-        const sems = aSemSettled.value.data.semesters
-        setAttendanceSemesters(sems)
-        attSelected = aSemSettled.value.data.selectedId || sems[0]?.id
-        attLabel = sems.find((s) => s.id === attSelected)?.label || 'Semester 1'
-        setSemesterLabel(attLabel)
-        onSemesterLoaded?.(attLabel)
+      const aSems =
+        aSemSettled.status === 'fulfilled' && aSemSettled.value.ok && aSemSettled.value.data?.semesters
+          ? aSemSettled.value.data.semesters
+          : attendanceSemesters
+      if (aSemSettled.status === 'fulfilled' && aSemSettled.value.ok && aSemSettled.value.data?.semesters) {
+        setAttendanceSemesters(aSems)
         anySuccess = true
       } else if (aSemSettled.status === 'rejected') {
         firstError = firstError || aSemSettled.reason
       }
 
-      let marksSelected = null
-      let marksLabel = attLabel
-      if (mSemSettled.status === 'fulfilled' && mSemSettled.value.ok && mSemSettled.value.data.semesters) {
-        const sems = mSemSettled.value.data.semesters
-        setMarksSemesters(sems)
-        marksSelected = mSemSettled.value.data.selectedId || sems[0]?.id
-        marksLabel = sems.find((s) => s.id === marksSelected)?.label || attLabel
-        anySuccess = true
-      } else if (mSemSettled.status === 'rejected') {
-        firstError = firstError || mSemSettled.reason
-      }
-
-      if (sTermsSettled.status === 'fulfilled' && sTermsSettled.value.ok && sTermsSettled.value.data.terms) {
-        setSitesTerms(sTermsSettled.value.data.terms)
+      const mSems =
+        mSemSettled.status === 'fulfilled' && mSemSettled.value.ok && mSemSettled.value.data?.semesters
+          ? mSemSettled.value.data.semesters
+          : marksSemesters
+      if (mSemSettled.status === 'fulfilled' && mSemSettled.value.ok && mSemSettled.value.data?.semesters) {
+        setMarksSemesters(mSems)
         anySuccess = true
       }
 
-      // Phase 2: fetch attendance, marks, and grades reports in parallel.
-      const [aRepSettled, mRepSettled, gRepSettled] = await Promise.allSettled([
-        attSelected ? fetchAttendanceReport(attSelected, attLabel) : Promise.resolve(null),
-        marksSelected ? fetchMarksReport(marksSelected, marksLabel) : Promise.resolve(null),
-        attSelected ? fetchGradesReport(attSelected, attLabel) : Promise.resolve(null),
-      ])
+      const sTerms =
+        sTermsSettled.status === 'fulfilled' && sTermsSettled.value.ok && sTermsSettled.value.data?.terms
+          ? orderSiteTerms(sTermsSettled.value.data.terms)
+          : sitesTerms
+      if (sTermsSettled.status === 'fulfilled' && sTermsSettled.value.ok && sTermsSettled.value.data?.terms) {
+        setSitesTerms(sTerms)
+        anySuccess = true
+      }
+
+      // Dynamically determine active semesters from Sites terms (no hardcoded semester numbers).
+      const { active, latest } = resolveActiveSemesters(aSems, sTerms, profile)
+      setAvailableSemesters(active)
+
+      // Keep user's explicit selection if valid, otherwise default to the LATEST active semester (e.g. Semester 2).
+      const targetSem =
+        (userPickedSemester.current && active.find((s) => s.id === selectedSemesterId)) ||
+        latest ||
+        aSems[0] ||
+        null
 
       let gotProfile = false
-      if (aRepSettled.status === 'fulfilled' && aRepSettled.value?.ok && aRepSettled.value.data) {
-        setAttendanceReport(aRepSettled.value.data)
-        if (aRepSettled.value.data.profile) {
-          setProfile(aRepSettled.value.data.profile)
-          onProfileLoaded?.(aRepSettled.value.data.profile)
-          gotProfile = true
+      if (targetSem) {
+        setSelectedSemesterId(targetSem.id)
+        setSemesterLabel(targetSem.label)
+        onSemesterLoaded?.(targetSem.label)
+        const repRes = await loadReportsForSemester(targetSem, mSems, { force, isSwitch: false })
+        if (repRes?.gotProfile) gotProfile = true
+        if (repRes?.anyReport) anySuccess = true
+        if (!anySuccess && repRes?.firstErr) firstError = repRes.firstErr
+
+        // Opportunistically check if the next semester (e.g. Semester 3 later) already has attendance published.
+        const latestNum = parseSemesterNumber(latest?.label)
+        const nextSem = latestNum != null ? aSems.find((s) => parseSemesterNumber(s.label) === latestNum + 1) : null
+        if (nextSem) {
+          fetchAttendanceReport(nextSem.id, nextSem.label)
+            .then((nRes) => {
+              if (nRes?.ok && nRes.data?.courses?.length > 0) {
+                setAvailableSemesters((prev) => {
+                  if (prev.some((s) => s.id === nextSem.id)) return prev
+                  return [...prev, nextSem].sort(
+                    (a, b) => (parseSemesterNumber(a.label) ?? 99) - (parseSemesterNumber(b.label) ?? 99)
+                  )
+                })
+              }
+            })
+            .catch(() => {})
         }
-        anySuccess = true
-      } else if (aRepSettled.status === 'rejected') {
-        firstError = firstError || aRepSettled.reason
       }
 
-      if (mRepSettled.status === 'fulfilled' && mRepSettled.value?.ok && mRepSettled.value.data) {
-        setMarksReport(mRepSettled.value.data)
-        anySuccess = true
-      }
-
-      if (gRepSettled.status === 'fulfilled' && gRepSettled.value?.ok && gRepSettled.value.data) {
-        setGradesReport(gRepSettled.value.data)
-        anySuccess = true
-      }
-
-      // Only hit /api/profile as a fallback if attendanceReport didn't already include it.
-      if (!gotProfile) {
+      // Fallback to /api/profile only if attendanceReport didn't already include the student identity header.
+      if (!gotProfile && !profile) {
         fetchProfile()
           .then((pRes) => {
             if (pRes?.ok && pRes.data?.profile) {
@@ -592,7 +741,17 @@ export default function HomeScreen({
     } finally {
       setLoading(false)
     }
-  }, [fetchProfile, fetchAttendanceSemesters, fetchAttendanceReport, fetchMarksSemesters, fetchMarksReport, fetchGradesReport, fetchSitesTerms, onProfileLoaded, onSemesterLoaded])
+  }, [fetchProfile, fetchAttendanceSemesters, fetchAttendanceReport, fetchMarksSemesters, fetchSitesTerms, resolveActiveSemesters, loadReportsForSemester, onProfileLoaded, onSemesterLoaded])
+
+  const handleSelectSemester = useCallback((id) => {
+    const sem = availableSemesters.find((s) => s.id === id) || attendanceSemesters.find((s) => s.id === id)
+    if (!sem || sem.id === selectedSemesterId) return
+    userPickedSemester.current = true
+    setSelectedSemesterId(sem.id)
+    setSemesterLabel(sem.label)
+    onSemesterLoaded?.(sem.label)
+    loadReportsForSemester(sem, marksSemesters, { force: false, isSwitch: true })
+  }, [availableSemesters, attendanceSemesters, selectedSemesterId, marksSemesters, loadReportsForSemester, onSemesterLoaded])
 
   useEffect(() => {
     loadData(false)
@@ -663,11 +822,17 @@ export default function HomeScreen({
       }
     }
 
-    const currentSites = sitesTerms[0]?.sites || []
+    const termLabels = siteTermLabels(sitesTerms, {
+      currentSemesterLabel: semesterLabel,
+      rollNumber: profile?.rollNumber,
+      programBranch: profile?.programBranch,
+    })
+    const matchingTerm = sitesTerms.find((t) => parseSemesterNumber(termLabels[t.title]) === parseSemesterNumber(semesterLabel))
+    const currentSites = matchingTerm?.sites || []
     const pendingAssignments = 0 // Will be populated from submissions
 
     const overview = {
-      courseCount: currentSites.length || attendanceReport?.courses.length || 0,
+      courseCount: attendanceReport?.courses?.length || currentSites.length || 0,
       atRiskCount: attendance ? attendance.lowCourses.length + attendance.closeCourses.length : 0,
       pendingAssignments,
     }
@@ -680,7 +845,7 @@ export default function HomeScreen({
       overview,
       allKeys: updates.map((u) => u.key),
     }
-  }, [attendanceReport, marksReport, gradesReport, sitesTerms, seen])
+  }, [attendanceReport, marksReport, gradesReport, sitesTerms, semesterLabel, profile, seen])
 
   /* Mark feed items as seen after a delay */
   useEffect(() => {
@@ -734,16 +899,16 @@ export default function HomeScreen({
   return (
     <div className="mx-auto w-full max-w-[880px] xl:max-w-none">
       {staleWarning ? (<div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-warning/35 bg-warning/10 px-3.5 py-2 text-[12px] text-warning"><span>{staleWarning}</span><button type="button" onClick={() => loadData(true)} className="font-bold underline">Retry</button></div>) : null}
-      <Hero profile={profile} semesterLabel={semesterLabel} now={now} />
+      <Hero profile={profile} semesterLabel={semesterLabel} availableSemesters={availableSemesters} selectedSemesterId={selectedSemesterId} onSelectSemester={handleSelectSemester} now={now} />
 
       <div className="mt-6 grid gap-x-8 gap-y-5 xl:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)]">
         <div className="space-y-4">
-          <OverviewGrid
+          <div className={cx("transition-opacity", switchingSem && "opacity-60")}><OverviewGrid
             overview={feed?.overview}
             attendance={feed?.attendance}
             onOpenAttendance={onOpenAttendance}
             onOpenSites={onOpenSites}
-          />
+          /></div>
           {semesterLabel ? (
             <AttendanceCard
               summary={feed?.attendance}

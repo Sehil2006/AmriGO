@@ -288,3 +288,157 @@ export function attendanceSummaryLine(summary) {
   }
   return 'Every course is comfortably above the 75% minimum.'
 }
+
+/* ------------------------------------------------------------------ */
+/* Site term ordering, dynamic Semester X labels & course code helper */
+/* Mirrors android-src SiteTermOrder.kt and SiteTermSelection.kt.      */
+/* ------------------------------------------------------------------ */
+
+const MAX_SEMESTER = 12
+const COURSE_CODE_RE = /^[0-9]{2}[A-Z]{2,}[0-9]{2,}[A-Z0-9]*$/i
+const COURSE_CODE_TAIL_RE = /([0-9]{2}[A-Z]{2,}[0-9]{2,}[A-Z0-9]*)$/i
+
+/** Extract just the subject code (e.g. `B.Tech..2026.R.AIE.2.22ADM111` -> `22ADM111`). */
+export function extractCourseCode(siteOrTitle) {
+  const siteCode =
+    siteOrTitle && typeof siteOrTitle === 'object' ? String(siteOrTitle.courseCode || '').trim() : ''
+  if (siteCode && COURSE_CODE_RE.test(siteCode)) return siteCode.toUpperCase()
+
+  const rawTitle =
+    siteOrTitle && typeof siteOrTitle === 'object'
+      ? String(siteOrTitle.title || '').trim()
+      : String(siteOrTitle || '').trim()
+  if (!rawTitle) return ''
+
+  const afterDot = rawTitle.split('.').pop()?.trim() || ''
+  if (afterDot && COURSE_CODE_RE.test(afterDot)) return afterDot.toUpperCase()
+
+  const match = COURSE_CODE_TAIL_RE.exec(rawTitle)
+  if (match) return match[1].toUpperCase()
+
+  return rawTitle
+}
+
+/** Parse numeric semester from labels like `Semester 2` or `2`. */
+export function parseSemesterNumber(label) {
+  if (!label) return null
+  const m = /(\d+)/.exec(String(label))
+  if (!m) return null
+  const n = Number(m[1])
+  return Number.isInteger(n) && n >= 1 && n <= MAX_SEMESTER ? n : null
+}
+
+/** Infer 4-digit admission/batch year from roll number (`U4CSE25001` -> 2026) or program (`B.Tech2026 AIE`). */
+export function batchYearFromProfile({ rollNumber, programBranch } = {}) {
+  const prog = String(programBranch || '')
+  const progMatch = /\b(20\d{2})\b/.exec(prog) || /(20\d{2})/.exec(prog)
+  if (progMatch) return Number(progMatch[1])
+
+  const roll = String(rollNumber || '')
+  // Standard Amrita roll numbers like AM.SC.U4CSE25001 encode the 2-digit admission year before the final 3 digits.
+  const rollMatch = /[A-Z](\d{2})\d{3}\s*$/i.exec(roll.trim())
+  if (rollMatch) {
+    const yy = Number(rollMatch[1])
+    if (yy >= 10 && yy <= 99) return 2000 + yy
+  }
+  return null
+}
+
+function termStartYear(title) {
+  const m = /(\d{4})/.exec(String(title || ''))
+  return m ? Number(m[1]) : null
+}
+
+function termParity(title) {
+  const lower = String(title || '').toLowerCase()
+  if (lower.includes('even')) return 'even'
+  if (lower.includes('odd')) return 'odd'
+  if (lower.includes('summer')) return 'summer'
+  return null
+}
+
+function termRank(title) {
+  const year = termStartYear(title)
+  const parity = termParity(title)
+  if (year == null || (parity !== 'odd' && parity !== 'even')) return null
+  return year * 2 + (parity === 'even' ? 1 : 0)
+}
+
+function shortTermLabel(title) {
+  const years = /(\d{4})\s*[-–]\s*(\d{2,4})/.exec(String(title || ''))
+  const parity = termParity(title)
+  if (!years || !parity) return String(title || '')
+  const start = years[1]
+  const endRaw = years[2]
+  const end = endRaw.length === 2 ? endRaw : endRaw.slice(-2)
+  const cap = parity.charAt(0).toUpperCase() + parity.slice(1)
+  return `${start}-${end} ${cap}`
+}
+
+/** Order site terms newest-first (`2026-2027 Even Semester` before `2026-2027 Odd Semester`). */
+export function orderSiteTerms(terms) {
+  const parityRank = { summer: 0, even: 1, odd: 2 }
+  return [...(terms || [])].sort((a, b) => {
+    const ay = termStartYear(a?.title) ?? -Infinity
+    const by = termStartYear(b?.title) ?? -Infinity
+    if (by !== ay) return by - ay
+    const ap = parityRank[termParity(a?.title)] ?? 99
+    const bp = parityRank[termParity(b?.title)] ?? 99
+    return ap - bp
+  })
+}
+
+/**
+ * Map raw AUMS term titles (`2026-2027 Odd Semester`, `2026-2027 Even Semester`)
+ * to clean labels (`Semester 1`, `Semester 2`, ...).
+ * Uses the student's batch/admission year first, falling back to Android's
+ * currentSemesterLabel anchor logic, then short year labels.
+ */
+export function siteTermLabels(terms, { currentSemesterLabel, rollNumber, programBranch } = {}) {
+  const ordered = orderSiteTerms(terms)
+  const map = {}
+  if (ordered.length === 0) return map
+
+  const years = ordered.map((t) => termStartYear(t.title)).filter((y) => y != null)
+  const batchYear = batchYearFromProfile({ rollNumber, programBranch }) ?? (years.length > 0 ? Math.min(...years) : null)
+  if (batchYear != null) {
+    let allMapped = true
+    for (const term of ordered) {
+      const startYear = termStartYear(term.title)
+      const parity = termParity(term.title)
+      if (startYear == null || (parity !== 'odd' && parity !== 'even')) {
+        allMapped = false
+        break
+      }
+      const num = (startYear - batchYear) * 2 + (parity === 'even' ? 2 : 1)
+      if (num >= 1 && num <= MAX_SEMESTER) {
+        map[term.title] = `Semester ${num}`
+      } else {
+        allMapped = false
+        break
+      }
+    }
+    if (allMapped) return map
+  }
+
+  // Fallback: mirror Android SiteTermSelection.chipLabels() relative to currentSemesterLabel.
+  const currentNum = parseSemesterNumber(currentSemesterLabel)
+  if (currentNum != null) {
+    const wantedParity = currentNum % 2 === 0 ? 'even' : 'odd'
+    const anchor = ordered.find((t) => termParity(t.title) === wantedParity) || ordered[0]
+    const anchorRank = anchor ? termRank(anchor.title) : null
+    for (const term of ordered) {
+      const rank = termRank(term.title)
+      const num = rank != null && anchorRank != null ? currentNum - (anchorRank - rank) : null
+      map[term.title] = num != null && num >= 1 && num <= MAX_SEMESTER
+        ? `Semester ${num}`
+        : shortTermLabel(term.title)
+    }
+    return map
+  }
+
+  for (const term of ordered) {
+    map[term.title] = shortTermLabel(term.title)
+  }
+  return map
+}

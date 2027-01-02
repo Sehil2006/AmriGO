@@ -453,6 +453,9 @@ export default function App() {
 
         {tab === 'sites' ? (
           <SitesScreen
+            profile={profileDisplay}
+            username={session.username}
+            semesterLabel={semesterLabel}
             fetchSitesTerms={fetchSitesTerms}
             fetchSiteTools={fetchSiteTools}
             fetchResourceDirectory={fetchResourceDirectory}
